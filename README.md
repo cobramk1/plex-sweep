@@ -1,6 +1,21 @@
-# PlexSweep
+<p align="center">
+  <img src="assets/icon.png" alt="PlexSweep Icon" width="128" height="128" />
+</p>
 
-**PlexSweep** is a Seerr-inspired Dockerized web application for managing your Plex Media Server library, detecting duplicate movies and TV shows, and bulk-deleting selected titles or redundant files safely.
+<h1 align="center">PlexSweep</h1>
+
+<p align="center">
+  <strong>Seerr-inspired Dockerized Plex library manager for detecting duplicate movies &amp; TV shows, checking unplayable media, and safely bulk-deleting files.</strong>
+</p>
+
+<p align="center">
+  <a href="https://github.com/cobramk1/plex-sweep/actions/workflows/docker-publish.yml">
+    <img src="https://github.com/cobramk1/plex-sweep/actions/workflows/docker-publish.yml/badge.svg" alt="Build and Publish Docker Image" />
+  </a>
+  <a href="https://github.com/cobramk1/plex-sweep/pkgs/container/plex-sweep">
+    <img src="https://img.shields.io/badge/GHCR-ghcr.io%2Fcobramk1%2Fplex--sweep-4f46e5?logo=docker&logoColor=white" alt="GHCR Image" />
+  </a>
+</p>
 
 ## Features
 

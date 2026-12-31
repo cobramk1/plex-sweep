@@ -13,7 +13,6 @@ import {
   Server,
   Settings,
   ShieldAlert,
-  Sparkles,
   Tv,
   VideoOff,
   X,
@@ -109,9 +108,11 @@ export function Layout({
             onClick={() => handleNav('dashboard')}
             className="flex items-center gap-3 text-left group"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-lg shadow-indigo-500/25">
-              <Sparkles className="h-5 w-5 text-white" />
-            </div>
+            <img
+              src="/favicon.svg"
+              alt="PlexSweep"
+              className="h-9 w-9 rounded-xl shadow-lg shadow-indigo-500/25"
+            />
             <div>
               <div className="text-base font-extrabold tracking-tight text-white">
                 Plex<span className="text-indigo-400">Sweep</span>

@@ -42,6 +42,8 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
+          labels: |
+            org.opencontainers.image.icon=https://raw.githubusercontent.com/cobramk1/plex-sweep/main/assets/icon.png
 
       - name: Build and push multi-arch image
         uses: docker/build-push-action@v6
