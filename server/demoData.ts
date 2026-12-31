@@ -36,6 +36,8 @@ const PALETTES: Record<string, Palette> = {
   andor: { bg1: '#3b1518', bg2: '#0f172a', accent: '#f43f5e' },
   dark: { bg1: '#1e1b4b', bg2: '#090a14', accent: '#6366f1' },
   silo: { bg1: '#1f2937', bg2: '#0b0f17', accent: '#34d399' },
+  tenet: { bg1: '#0f2a3d', bg2: '#1f1024', accent: '#38bdf8' },
+  odyssey: { bg1: '#1c1917', bg2: '#020617', accent: '#ef4444' },
 };
 
 function makeVersion(params: {
@@ -56,6 +58,8 @@ function makeVersion(params: {
   filePath: string;
   addedAt: number;
   duration: number;
+  exists?: boolean;
+  accessible?: boolean;
 }): MediaVersion {
   const base = {
     videoResolution: params.res,
@@ -82,9 +86,12 @@ function makeVersion(params: {
     parts: [
       {
         id: `p-${params.id}`,
+        key: `/library/parts/${params.id}/file.${params.container || 'mkv'}`,
         file: params.filePath,
         size: params.size,
         container: params.container,
+        exists: params.exists,
+        accessible: params.accessible,
       },
     ],
     addedAt: params.addedAt,
@@ -136,6 +143,8 @@ function createMovie(params: {
     size: number;
     filePath: string;
     addedDaysAgo?: number;
+    exists?: boolean;
+    accessible?: boolean;
   }>;
 }): MediaItem {
   const duration = params.durationMin * 60 * 1000;
@@ -158,6 +167,8 @@ function createMovie(params: {
       filePath: v.filePath,
       addedAt: nowMinusDays(v.addedDaysAgo ?? params.addedDaysAgo),
       duration,
+      exists: v.exists,
+      accessible: v.accessible,
     })
   );
 
@@ -661,6 +672,69 @@ function buildInitialDemoStore(): DemoStore {
         },
       ],
     }),
+    // Demo unplayable movie: Plex marks file as missing/unavailable (detected immediately by metadata audit)
+    createMovie({
+      ratingKey: 'm-113',
+      artId: 'tenet',
+      title: 'Tenet',
+      year: 2020,
+      summary: 'Armed with only one word, a secret agent fights for the survival of the entire world.',
+      rating: 7.3,
+      durationMin: 150,
+      addedDaysAgo: 210,
+      viewCount: 0,
+      genres: ['Action', 'Sci-Fi', 'Thriller'],
+      guids: ['tmdb://577922', 'imdb://tt6723592'],
+      libraryKey: '1',
+      libraryTitle: 'Movies',
+      versions: [
+        {
+          id: 'mv-113-a',
+          res: '1080p',
+          width: 1920,
+          height: 1080,
+          vCodec: 'h264',
+          aCodec: 'eac3',
+          channels: 6,
+          bitrate: 9600,
+          container: 'mkv',
+          size: Math.round(10.4 * GB),
+          filePath: '/media/movies/Tenet (2020)/Tenet.2020.1080p.MISSING.mkv',
+          exists: false,
+        },
+      ],
+    }),
+    // Demo unplayable movie: metadata looks fine, detected by Deep Playback Scan as corrupt header
+    createMovie({
+      ratingKey: 'm-114',
+      artId: 'odyssey',
+      title: '2001: A Space Odyssey',
+      year: 1968,
+      summary: 'After uncovering a mysterious artifact buried beneath the Lunar surface, a spacecraft is sent to Jupiter.',
+      rating: 8.3,
+      durationMin: 149,
+      addedDaysAgo: 340,
+      viewCount: 0,
+      genres: ['Sci-Fi', 'Mystery', 'Adventure'],
+      guids: ['tmdb://62', 'imdb://tt0062622'],
+      libraryKey: '2',
+      libraryTitle: '4K Movies',
+      versions: [
+        {
+          id: 'mv-114-a',
+          res: '4K',
+          width: 3840,
+          height: 1746,
+          vCodec: 'hevc',
+          aCodec: 'dts',
+          channels: 6,
+          bitrate: 38000,
+          container: 'mkv',
+          size: Math.round(31.6 * GB),
+          filePath: '/media/4k-movies/2001 A Space Odyssey (1968)/2001.2160p.CORRUPT.mkv',
+        },
+      ],
+    }),
   ];
 
   // Build TV shows + episodes
@@ -992,6 +1066,12 @@ function recomputeShowAggregates(shows: MediaItem[], episodes: EpisodeItem[]): v
 }
 
 let activeStore: DemoStore = buildInitialDemoStore();
+
+const DEMO_CORRUPT_RATING_KEYS = new Set(['m-114']);
+
+export function isDemoCorruptRatingKey(ratingKey: string): boolean {
+  return DEMO_CORRUPT_RATING_KEYS.has(ratingKey);
+}
 
 export function getDemoStore(): DemoStore {
   return activeStore;

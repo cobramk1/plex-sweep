@@ -21,13 +21,17 @@ import {
   PlexClient,
 } from './plexClient';
 import {
+  cancelPlaybackCheck,
+  checkSingleItemPlayback,
   executeBulkDelete,
   getDashboardStats,
   getItemDetail,
+  getPlaybackCheckStatus,
   getSnapshot,
   invalidateCache,
   queryDuplicates,
   queryLibraryItems,
+  startPlaybackCheck,
 } from './service';
 
 function isValidDeleteTarget(value: unknown): value is DeleteTarget {
@@ -348,6 +352,51 @@ export function createApp(): express.Express {
   app.delete('/api/logs', (_req, res) => {
     clearErrorLog();
     res.json({ ok: true });
+  });
+
+  app.get('/api/health-check', async (_req, res, next) => {
+    try {
+      const status = await getPlaybackCheckStatus();
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/health-check/start', async (req, res, next) => {
+    try {
+      const body = req.body || {};
+      const scope =
+        body.scope === 'movie' || body.scope === 'episode' ? body.scope : 'all';
+      const libraryKey = typeof body.libraryKey === 'string' ? body.libraryKey : 'all';
+      const includeDecision = Boolean(body.includeDecision);
+      const status = await startPlaybackCheck({ scope, libraryKey, includeDecision });
+      res.status(202).json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/health-check/cancel', (_req, res) => {
+    res.json(cancelPlaybackCheck());
+  });
+
+  app.post('/api/health-check/item', async (req, res, next) => {
+    try {
+      const ratingKey = typeof req.body?.ratingKey === 'string' ? req.body.ratingKey.trim() : '';
+      if (!ratingKey) {
+        res.status(400).json({ error: 'ratingKey is required.' });
+        return;
+      }
+      const mediaId =
+        typeof req.body?.mediaId === 'string' && req.body.mediaId.trim()
+          ? req.body.mediaId.trim()
+          : undefined;
+      const result = await checkSingleItemPlayback(ratingKey, mediaId);
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.post('/api/demo/reset', (_req, res) => {

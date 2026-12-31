@@ -13,22 +13,29 @@ import type {
   LibrarySection,
   MediaItem,
   MediaItemDetail,
+  MediaVersion,
+  PlaybackCheckStatus,
+  PlaybackIssue,
   SeasonGroup,
 } from '../shared/types';
 import {
   appendAuditEntries,
   loadAuditLog,
   loadErrorLog,
+  loadHealthCheckState,
   loadSettings,
   recordErrorLog,
+  saveHealthCheckState,
   type AppSettingsStored,
 } from './config';
 import {
   deleteDemoMediaVersion,
   deleteDemoMetadataItem,
   getDemoStore,
+  isDemoCorruptRatingKey,
 } from './demoData';
 import { findMovieDuplicates, findShowDuplicates, resolutionRank } from './duplicateEngine';
+import { auditMetadataHealth, inspectVideoHeader } from './playbackEngine';
 import { PlexClient } from './plexClient';
 import { computeDriveBreakdown } from './storageEngine';
 
@@ -265,6 +272,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
       duplicateFileCount: 0,
       reclaimableBytes: 0,
       totalReclaimedBytes,
+      unplayableCount: 0,
       errorCount,
       libraries: [],
       drives: [],
@@ -296,6 +304,9 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     .sort((a, b) => b.totalSize - a.totalSize)
     .slice(0, 8);
 
+  const playbackIssues = mergeIssuesWithSnapshot(snap, getJob().issues);
+  const unplayableCount = playbackIssues.filter((i) => i.severity === 'unplayable').length;
+
   return {
     configured: true,
     demoMode: settings.demoMode,
@@ -313,6 +324,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     duplicateFileCount,
     reclaimableBytes,
     totalReclaimedBytes,
+    unplayableCount,
     errorCount,
     libraries: snap.libraries,
     drives: snap.drives,
@@ -728,5 +740,463 @@ export async function executeBulkDelete(
     failed,
     freedBytes,
     results,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Playback Health Check (Metadata Audit + Deep Stream/Decision Probe)
+// ---------------------------------------------------------------------------
+
+let playbackJob: PlaybackCheckStatus | null = null;
+let playbackCancelRequested = false;
+
+function getJob(): PlaybackCheckStatus {
+  if (!playbackJob) {
+    playbackJob = loadHealthCheckState() ?? {
+      running: false,
+      scope: 'all',
+      libraryKey: 'all',
+      includeDecision: false,
+      total: 0,
+      scanned: 0,
+      healthy: 0,
+      unplayableCount: 0,
+      warningCount: 0,
+      issues: [],
+    };
+  }
+  return playbackJob;
+}
+
+function issueTargetKey(issue: Pick<PlaybackIssue, 'kind' | 'ratingKey' | 'mediaId'>): string {
+  return `${issue.kind}:${issue.ratingKey}:${issue.mediaId ?? ''}`;
+}
+
+function mergeIssuesWithSnapshot(
+  snap: LibrarySnapshot,
+  persistedDeepIssues: PlaybackIssue[]
+): PlaybackIssue[] {
+  const validRatingKeys = new Set<string>();
+  const validMediaKeys = new Set<string>();
+
+  for (const m of snap.movies) {
+    validRatingKeys.add(m.ratingKey);
+    for (const v of m.media) validMediaKeys.add(`${m.ratingKey}:${v.id}`);
+  }
+  for (const eps of snap.episodesByShowKey.values()) {
+    for (const ep of eps) {
+      validRatingKeys.add(ep.ratingKey);
+      for (const v of ep.media) validMediaKeys.add(`${ep.ratingKey}:${v.id}`);
+    }
+  }
+
+  const map = new Map<string, PlaybackIssue>();
+
+  // 1. Always run fast metadata audit on current snapshot
+  for (const issue of auditMetadataHealth(snap.movies, snap.episodesByShowKey)) {
+    map.set(issueTargetKey(issue), issue);
+  }
+
+  // 2. Merge still-existing deep-probe issues
+  for (const issue of persistedDeepIssues) {
+    if (issue.checkedBy !== 'deep-probe') continue;
+    if (!validRatingKeys.has(issue.ratingKey)) continue;
+    if (issue.kind === 'media' && issue.mediaId && !validMediaKeys.has(`${issue.ratingKey}:${issue.mediaId}`)) {
+      continue;
+    }
+    const key = issueTargetKey(issue);
+    const existing = map.get(key);
+    if (!existing || existing.severity !== 'unplayable' || issue.severity === 'unplayable') {
+      map.set(key, issue);
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.severity !== b.severity) return a.severity === 'unplayable' ? -1 : 1;
+    return b.size - a.size || a.title.localeCompare(b.title);
+  });
+}
+
+function buildPublicStatus(job: PlaybackCheckStatus, issues: PlaybackIssue[]): PlaybackCheckStatus {
+  const unplayableCount = issues.filter((i) => i.severity === 'unplayable').length;
+  const warningCount = issues.filter((i) => i.severity === 'warning').length;
+  return {
+    ...job,
+    unplayableCount,
+    warningCount,
+    issues,
+  };
+}
+
+export async function getPlaybackCheckStatus(): Promise<PlaybackCheckStatus> {
+  const job = getJob();
+  const settings = loadSettings();
+  if (!isConfigured(settings)) {
+    return buildPublicStatus(job, []);
+  }
+  const snap = await getSnapshot();
+  const merged = mergeIssuesWithSnapshot(snap, job.issues);
+  return buildPublicStatus(job, merged);
+}
+
+interface ProbeTarget {
+  mediaType: 'movie' | 'episode';
+  kind: 'item' | 'media';
+  ratingKey: string;
+  mediaId?: string;
+  mediaIndex: number;
+  title: string;
+  subtitle: string;
+  year?: number;
+  thumb?: string;
+  libraryKey: string;
+  libraryTitle: string;
+  version: MediaVersion;
+}
+
+function buildProbeIssue(
+  target: ProbeTarget,
+  severity: 'unplayable' | 'warning',
+  code: PlaybackIssue['code'],
+  reason: string
+): PlaybackIssue {
+  return {
+    id: `${target.kind}:${target.ratingKey}:${target.mediaId ?? ''}:${code}`,
+    kind: target.kind,
+    ratingKey: target.ratingKey,
+    mediaId: target.mediaId,
+    mediaType: target.mediaType,
+    title: target.title,
+    subtitle: target.subtitle,
+    year: target.year,
+    thumb: target.thumb,
+    libraryKey: target.libraryKey,
+    libraryTitle: target.libraryTitle,
+    filePath: target.version.filePath,
+    size: target.version.size,
+    videoResolution: target.version.videoResolution,
+    videoCodec: target.version.videoCodec,
+    container: target.version.container,
+    severity,
+    code,
+    reason,
+    checkedBy: 'deep-probe',
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+function collectProbeTargets(
+  snap: LibrarySnapshot,
+  scope: 'all' | 'movie' | 'episode',
+  libraryKey: string
+): ProbeTarget[] {
+  const targets: ProbeTarget[] = [];
+
+  if (scope === 'all' || scope === 'movie') {
+    for (const movie of snap.movies) {
+      if (libraryKey !== 'all' && movie.libraryKey !== libraryKey) continue;
+      const multi = movie.media.length > 1;
+      movie.media.forEach((version, idx) => {
+        targets.push({
+          mediaType: 'movie',
+          kind: multi ? 'media' : 'item',
+          ratingKey: movie.ratingKey,
+          mediaId: multi ? version.id : undefined,
+          mediaIndex: idx,
+          title: movie.title,
+          subtitle: movie.libraryTitle,
+          year: movie.year,
+          thumb: movie.thumb,
+          libraryKey: movie.libraryKey,
+          libraryTitle: movie.libraryTitle,
+          version,
+        });
+      });
+    }
+  }
+
+  if (scope === 'all' || scope === 'episode') {
+    for (const eps of snap.episodesByShowKey.values()) {
+      for (const ep of eps) {
+        if (libraryKey !== 'all' && ep.libraryKey !== libraryKey) continue;
+        const epCode = `S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')}`;
+        const multi = ep.media.length > 1;
+        ep.media.forEach((version, idx) => {
+          targets.push({
+            mediaType: 'episode',
+            kind: multi ? 'media' : 'item',
+            ratingKey: ep.ratingKey,
+            mediaId: multi ? version.id : undefined,
+            mediaIndex: idx,
+            title: `${ep.showTitle} — ${epCode} ${ep.title}`,
+            subtitle: `${ep.libraryTitle} • ${epCode}`,
+            year: ep.showYear,
+            thumb: ep.showThumb || ep.thumb,
+            libraryKey: ep.libraryKey,
+            libraryTitle: ep.libraryTitle,
+            version,
+          });
+        });
+      }
+    }
+  }
+
+  return targets;
+}
+
+async function probeSingleTarget(
+  target: ProbeTarget,
+  settings: AppSettingsStored,
+  client: PlexClient | null,
+  includeDecision: boolean
+): Promise<PlaybackIssue | null> {
+  // Fast metadata short-circuit for already-obvious failures
+  if (target.version.parts.some((p) => p.exists === false)) {
+    return buildProbeIssue(
+      target,
+      'unplayable',
+      'missing_file',
+      'File is marked missing or unavailable by Plex.'
+    );
+  }
+  if (target.version.parts.some((p) => p.accessible === false)) {
+    return buildProbeIssue(
+      target,
+      'unplayable',
+      'inaccessible',
+      'File is marked inaccessible by Plex (check mount/permissions).'
+    );
+  }
+  if (target.version.size === 0 || target.version.parts.some((p) => p.size === 0)) {
+    return buildProbeIssue(target, 'unplayable', 'empty_file', '0-byte empty media file.');
+  }
+
+  if (settings.demoMode) {
+    await new Promise((r) => setTimeout(r, 10));
+    if (isDemoCorruptRatingKey(target.ratingKey)) {
+      return buildProbeIssue(
+        target,
+        'unplayable',
+        'corrupt_header',
+        'Invalid MKV/WebM (EBML) container header — file may be corrupted or truncated.'
+      );
+    }
+    return null;
+  }
+
+  if (!client) return null;
+
+  const partKey = target.version.parts[0]?.key;
+  if (!partKey) {
+    return buildProbeIssue(
+      target,
+      'warning',
+      'stream_error',
+      'No Plex stream part key available to probe.'
+    );
+  }
+
+  const probe = await client.probePartStream(partKey);
+  if (!probe.ok) {
+    return buildProbeIssue(
+      target,
+      'unplayable',
+      'stream_error',
+      probe.error || `Failed to read video stream from Plex (HTTP ${probe.status}).`
+    );
+  }
+
+  const headerCheck = inspectVideoHeader(
+    probe.buffer || Buffer.alloc(0),
+    target.version.filePath,
+    target.version.container
+  );
+  if (!headerCheck.ok) {
+    return buildProbeIssue(
+      target,
+      'unplayable',
+      headerCheck.code || 'corrupt_header',
+      headerCheck.reason || 'Video file header appears corrupted.'
+    );
+  }
+
+  if (includeDecision) {
+    const decision = await client.checkPlaybackDecision(target.ratingKey, target.mediaIndex);
+    if (!decision.playable) {
+      return buildProbeIssue(
+        target,
+        'unplayable',
+        'transcode_rejected',
+        decision.reason || 'Plex transcoder rejected playback for this item.'
+      );
+    }
+  }
+
+  return null;
+}
+
+export async function startPlaybackCheck(options?: {
+  scope?: 'all' | 'movie' | 'episode';
+  libraryKey?: string;
+  includeDecision?: boolean;
+}): Promise<PlaybackCheckStatus> {
+  const current = getJob();
+  if (current.running) {
+    return getPlaybackCheckStatus();
+  }
+
+  const settings = loadSettings();
+  if (!isConfigured(settings)) {
+    throw new Error('Plex server is not configured.');
+  }
+
+  const scope =
+    options?.scope === 'movie' || options?.scope === 'episode' ? options.scope : 'all';
+  const libraryKey =
+    typeof options?.libraryKey === 'string' && options.libraryKey.trim()
+      ? options.libraryKey.trim()
+      : 'all';
+  const includeDecision = Boolean(options?.includeDecision);
+
+  const snap = await getSnapshot();
+  const targets = collectProbeTargets(snap, scope, libraryKey);
+  const client =
+    !settings.demoMode && settings.plexUrl && settings.plexToken
+      ? new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId)
+      : null;
+
+  playbackCancelRequested = false;
+  const deepIssues: PlaybackIssue[] = [];
+  const job: PlaybackCheckStatus = {
+    running: true,
+    scope,
+    libraryKey,
+    includeDecision,
+    startedAt: new Date().toISOString(),
+    finishedAt: undefined,
+    total: targets.length,
+    scanned: 0,
+    healthy: 0,
+    unplayableCount: 0,
+    warningCount: 0,
+    currentTitle: targets[0]?.title,
+    cancelled: false,
+    lastError: undefined,
+    issues: [],
+  };
+  playbackJob = job;
+
+  // Run asynchronously with modest concurrency so Plex isn't overloaded
+  void (async () => {
+    let index = 0;
+    const concurrency = 4;
+
+    const worker = async () => {
+      while (true) {
+        if (playbackCancelRequested) break;
+        const myIdx = index++;
+        if (myIdx >= targets.length) break;
+        const target = targets[myIdx];
+        job.currentTitle = target.title;
+        try {
+          const issue = await probeSingleTarget(target, settings, client, includeDecision);
+          if (issue) {
+            deepIssues.push(issue);
+            job.issues = [...deepIssues];
+          } else {
+            job.healthy += 1;
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Probe error';
+          deepIssues.push(buildProbeIssue(target, 'warning', 'stream_error', msg));
+          job.issues = [...deepIssues];
+        } finally {
+          job.scanned += 1;
+        }
+      }
+    };
+
+    try {
+      await Promise.all(
+        Array.from({ length: Math.min(concurrency, Math.max(1, targets.length)) }, () => worker())
+      );
+      job.cancelled = playbackCancelRequested;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Playback check failed unexpectedly.';
+      job.lastError = msg;
+      recordErrorLog({
+        level: 'error',
+        source: 'scan',
+        message: msg,
+        endpoint: 'POST /api/health-check/start',
+      });
+    } finally {
+      job.running = false;
+      job.currentTitle = undefined;
+      job.finishedAt = new Date().toISOString();
+      const merged = mergeIssuesWithSnapshot(snap, deepIssues);
+      job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
+      job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+      saveHealthCheckState({ ...job, issues: deepIssues });
+    }
+  })();
+
+  return buildPublicStatus(job, mergeIssuesWithSnapshot(snap, deepIssues));
+}
+
+export function cancelPlaybackCheck(): PlaybackCheckStatus {
+  const job = getJob();
+  if (job.running) {
+    playbackCancelRequested = true;
+    job.cancelled = true;
+  }
+  return job;
+}
+
+export async function checkSingleItemPlayback(
+  ratingKey: string,
+  mediaId?: string
+): Promise<{ ok: boolean; issues: PlaybackIssue[]; checkedAt: string }> {
+  const settings = loadSettings();
+  if (!isConfigured(settings)) {
+    throw new Error('Plex server is not configured.');
+  }
+
+  const snap = await getSnapshot();
+  const allTargets = collectProbeTargets(snap, 'all', 'all').filter(
+    (t) => t.ratingKey === ratingKey && (!mediaId || t.version.id === mediaId)
+  );
+
+  if (allTargets.length === 0) {
+    throw new Error('Item not found in library snapshot.');
+  }
+
+  const client =
+    !settings.demoMode && settings.plexUrl && settings.plexToken
+      ? new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId)
+      : null;
+
+  const foundIssues: PlaybackIssue[] = [];
+  const checkedKeys = new Set<string>();
+
+  for (const target of allTargets) {
+    checkedKeys.add(`${target.kind}:${target.ratingKey}:${target.mediaId ?? ''}`);
+    const issue = await probeSingleTarget(target, settings, client, true);
+    if (issue) foundIssues.push(issue);
+  }
+
+  // Update persisted deep-probe issues
+  const job = getJob();
+  const retained = job.issues.filter((existing) => !checkedKeys.has(issueTargetKey(existing)));
+  job.issues = [...retained, ...foundIssues];
+  const merged = mergeIssuesWithSnapshot(snap, job.issues);
+  job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
+  job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+  saveHealthCheckState(job);
+
+  return {
+    ok: foundIssues.length === 0,
+    issues: foundIssues,
+    checkedAt: new Date().toISOString(),
   };
 }

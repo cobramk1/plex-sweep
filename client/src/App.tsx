@@ -18,6 +18,7 @@ import { Dashboard } from './pages/Dashboard';
 import { Duplicates } from './pages/Duplicates';
 import { Library } from './pages/Library';
 import { Logs } from './pages/Logs';
+import { PlaybackCheck } from './pages/PlaybackCheck';
 import { Settings } from './pages/Settings';
 
 function PlexSweepShell() {
@@ -129,12 +130,14 @@ function PlexSweepShell() {
       onNavigate={setActiveTab}
       settings={settings}
       duplicateCount={stats?.duplicateGroupCount ?? duplicateGroups.length}
+      unplayableCount={stats?.unplayableCount ?? 0}
       errorCount={stats?.errorCount ?? 0}
       globalSearch={globalSearch}
       onGlobalSearchChange={setGlobalSearch}
       onGlobalSearchSubmit={() => {
         if (
           activeTab === 'dashboard' ||
+          activeTab === 'playback' ||
           activeTab === 'activity' ||
           activeTab === 'logs' ||
           activeTab === 'settings'
@@ -179,6 +182,14 @@ function PlexSweepShell() {
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
           onOpenDetail={setDetailRatingKey}
+        />
+      )}
+
+      {activeTab === 'playback' && (
+        <PlaybackCheck
+          libraries={stats?.libraries || []}
+          refreshNonce={refreshNonce}
+          onUpdated={loadOverview}
         />
       )}
 

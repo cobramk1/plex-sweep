@@ -61,9 +61,23 @@ interface PlexMediaContainer<T> {
 
 interface RawPart {
   id?: number | string;
+  key?: string;
   file?: string;
   size?: number;
   container?: string;
+  duration?: number;
+  exists?: boolean | number | string;
+  accessible?: boolean | number | string;
+}
+
+function parseOptionalBool(val: boolean | number | string | undefined): boolean | undefined {
+  if (val === undefined || val === null) return undefined;
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
+  const norm = String(val).trim().toLowerCase();
+  if (norm === '1' || norm === 'true') return true;
+  if (norm === '0' || norm === 'false') return false;
+  return undefined;
 }
 
 interface RawMedia {
@@ -139,9 +153,13 @@ function mapMediaVersions(raw: RawMetadata, section: { key: string; title: strin
   return rawMedia.map((m, idx) => {
     const parts: MediaPart[] = (Array.isArray(m.Part) ? m.Part : []).map((p, pIdx) => ({
       id: String(p.id ?? `${idx}-${pIdx}`),
+      key: typeof p.key === 'string' ? p.key : undefined,
       file: p.file || '',
       size: Number(p.size || 0),
       container: p.container,
+      exists: parseOptionalBool(p.exists),
+      accessible: parseOptionalBool(p.accessible),
+      duration: p.duration ? Number(p.duration) : undefined,
     }));
 
     const size = parts.reduce((sum, p) => sum + p.size, 0);
@@ -661,6 +679,108 @@ export class PlexClient {
       );
     }
     // Note: Plex DELETE often returns an empty 200/204 body — do not parse JSON unconditionally.
+  }
+
+  async probePartStream(
+    partKey: string,
+    maxBytes = 65536
+  ): Promise<{ ok: boolean; status: number; buffer?: Buffer; error?: string }> {
+    if (!partKey || !partKey.startsWith('/library/parts/')) {
+      return { ok: false, status: 400, error: 'Invalid Plex part key.' };
+    }
+    const url = `${this.serverUrl}${partKey}`;
+    const timeoutMs = this.timeoutMs ?? 15_000;
+    try {
+      const res = await fetch(url, {
+        headers: {
+          ...buildHeaders(this.clientId, this.token),
+          Range: `bytes=0-${maxBytes - 1}`,
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        const bodyText = stripHtml(await res.text().catch(() => ''));
+        return {
+          ok: false,
+          status: res.status,
+          error: `Plex stream returned HTTP ${res.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
+        };
+      }
+
+      if (!res.body) {
+        return { ok: false, status: res.status, error: 'Empty response body from Plex stream.' };
+      }
+
+      // Read at most maxBytes even if server ignored Range and returned 200 OK
+      const reader = res.body.getReader();
+      const chunks: Buffer[] = [];
+      let total = 0;
+      try {
+        while (total < maxBytes) {
+          const { done, value } = await reader.read();
+          if (done || !value) break;
+          const remaining = maxBytes - total;
+          const chunk =
+            value.byteLength > remaining
+              ? Buffer.from(value.buffer, value.byteOffset, remaining)
+              : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+          chunks.push(chunk);
+          total += chunk.length;
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+
+      return { ok: true, status: res.status, buffer: Buffer.concat(chunks) };
+    } catch (err) {
+      const formatted = formatFetchError(err, url, timeoutMs);
+      return { ok: false, status: 0, error: formatted.message };
+    }
+  }
+
+  async checkPlaybackDecision(
+    ratingKey: string,
+    mediaIndex = 0
+  ): Promise<{ playable: boolean; code?: number; reason?: string }> {
+    const metadataPath = `/library/metadata/${encodeURIComponent(ratingKey)}`;
+    const params = new URLSearchParams({
+      path: metadataPath,
+      mediaIndex: String(mediaIndex),
+      partIndex: '0',
+      protocol: 'http',
+      directPlay: '1',
+      directStream: '1',
+      directStreamAudio: '1',
+      fastSeek: '1',
+      hasMDE: '1',
+      session: `plexsweep-hc-${ratingKey}-${mediaIndex}`,
+    });
+    const endpoint = `/video/:/transcode/universal/decision?${params.toString()}`;
+    try {
+      const data = await this.requestJson<
+        PlexMediaContainer<{
+          generalDecisionCode?: number;
+          generalDecisionText?: string;
+        }>
+      >(endpoint, this.timeoutMs ?? 15_000);
+      const code = Number(data.MediaContainer?.generalDecisionCode ?? 0);
+      const text = data.MediaContainer?.generalDecisionText || '';
+      if (code === 2000 || code >= 3000) {
+        return {
+          playable: false,
+          code,
+          reason: text || `Plex transcoder rejected playback (decision code ${code}).`,
+        };
+      }
+      return { playable: true, code };
+    } catch (err) {
+      return {
+        playable: false,
+        reason: err instanceof Error ? err.message : 'Plex playback decision check failed.',
+      };
+    }
   }
 
   async fetchImage(plexPath: string, width = 400, height = 600): Promise<{

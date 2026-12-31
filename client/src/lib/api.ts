@@ -9,6 +9,8 @@ import type {
   ErrorLogsResponse,
   LibraryItemsResponse,
   MediaItemDetail,
+  PlaybackCheckStatus,
+  PlaybackIssue,
   PlexServerResource,
   PlexTestResult,
 } from '@shared/types';
@@ -115,5 +117,25 @@ export const api = {
     return requestJson<ErrorLogsResponse>(`/api/logs${query ? `?${query}` : ''}`);
   },
   clearLogs: () => requestJson<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+  getHealthCheck: () => requestJson<PlaybackCheckStatus>('/api/health-check'),
+  startHealthCheck: (params: {
+    scope?: 'all' | 'movie' | 'episode';
+    libraryKey?: string;
+    includeDecision?: boolean;
+  }) =>
+    requestJson<PlaybackCheckStatus>('/api/health-check/start', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+  cancelHealthCheck: () =>
+    requestJson<PlaybackCheckStatus>('/api/health-check/cancel', { method: 'POST' }),
+  checkItemPlayback: (ratingKey: string, mediaId?: string) =>
+    requestJson<{ ok: boolean; issues: PlaybackIssue[]; checkedAt: string }>(
+      '/api/health-check/item',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ratingKey, mediaId }),
+      }
+    ),
   resetDemo: () => requestJson<{ ok: boolean }>('/api/demo/reset', { method: 'POST' }),
 };

@@ -17,7 +17,11 @@ const COMMON_MOUNT_PARENTS = new Set([
   'pool',
   'zfs',
   'data',
+  'share',
+  'shares',
 ]);
+
+const NESTED_SHARE_PARENTS = new Set(['user', 'user0', 'remotes', 'disks']);
 
 export function extractDriveRoot(rawPath: string): string {
   const filePath = (rawPath || '').trim();
@@ -39,9 +43,9 @@ export function extractDriveRoot(rawPath: string): string {
     const segments = filePath.split('/').filter(Boolean);
     if (segments.length === 0) return '/';
 
-    // Synology / QNAP volumes: /volume1/video/... -> /volume1
+    // Synology / QNAP shared folders: /volume1/video/... -> /volume1/video
     if (/^volume\d+$/i.test(segments[0])) {
-      return `/${segments[0]}`;
+      return segments.length >= 2 ? `/${segments[0]}/${segments[1]}` : `/${segments[0]}`;
     }
 
     // macOS volumes: /Volumes/DiskName/... -> /Volumes/DiskName
@@ -52,6 +56,15 @@ export function extractDriveRoot(rawPath: string): string {
     // Linux desktop automounts: /run/media/user/DiskName/... -> /run/media/user/DiskName
     if (segments[0] === 'run' && segments[1] === 'media' && segments.length >= 4) {
       return `/run/media/${segments[2]}/${segments[3]}`;
+    }
+
+    // Unraid nested shares: /mnt/user/<share>/..., /mnt/user0/<share>/..., /mnt/remotes/<share>/..., /mnt/disks/<share>/...
+    if (
+      segments[0].toLowerCase() === 'mnt' &&
+      segments.length >= 3 &&
+      NESTED_SHARE_PARENTS.has(segments[1].toLowerCase())
+    ) {
+      return `/${segments[0]}/${segments[1]}/${segments[2]}`;
     }
 
     // Common Linux mount parents: /mnt/disk1/Movies/... -> /mnt/disk1

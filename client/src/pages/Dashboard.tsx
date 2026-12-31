@@ -7,6 +7,7 @@ import {
   Sparkles,
   Trash2,
   Tv,
+  VideoOff,
 } from 'lucide-react';
 import type { DashboardStats, DeleteTarget } from '@shared/types';
 import type { NavTab } from '../components/Layout';
@@ -141,6 +142,32 @@ export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
         </div>
       )}
 
+      {/* Unplayable Videos Callout */}
+      {stats.unplayableCount > 0 && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 rounded-2xl border border-rose-500/35 bg-gradient-to-r from-rose-950/70 via-slate-900/90 to-slate-900/90 p-5 shadow-lg">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-rose-400/35 bg-rose-500/20 text-rose-300">
+              <VideoOff className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-white">
+                {stats.unplayableCount} unplayable video{stats.unplayableCount === 1 ? '' : 's'} detected
+              </h2>
+              <p className="text-xs text-slate-300/90 mt-0.5">
+                Missing, inaccessible, empty, or corrupted files that won&apos;t play in Plex.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={() => onNavigate('playback')}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-xs font-bold text-white shadow-lg shadow-rose-600/20 transition hover:bg-rose-500"
+          >
+            Open Playback Check
+            <ArrowRight className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
       {/* Storage Breakdown by Drive */}
       {stats.drives && stats.drives.length > 0 && (
         <div className="space-y-3">
@@ -182,10 +209,13 @@ export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
                         <HardDrive className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-sm font-bold text-white" title={drive.driveRoot}>
+                        <div className="truncate text-sm font-bold text-white" title={drive.driveRoot}>
+                          {drive.label}
+                        </div>
+                        <div className="truncate font-mono text-[10px] text-slate-500" title={drive.driveRoot}>
                           {drive.driveRoot}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="mt-0.5 text-[11px] text-slate-400">
                           {drive.fileCount} file{drive.fileCount === 1 ? '' : 's'}
                           {drive.diskStatsSource === 'host' && (
                             <span className="ml-1.5 rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-300">

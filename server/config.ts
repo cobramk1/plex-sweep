@@ -6,6 +6,7 @@ import type {
   AppSettingsUpdate,
   AuditEntry,
   ErrorLogEntry,
+  PlaybackCheckStatus,
 } from '../shared/types';
 
 export interface AppSettingsStored {
@@ -38,6 +39,10 @@ function getAuditPath(): string {
 
 function getErrorLogPath(): string {
   return path.join(getConfigDir(), 'errors.json');
+}
+
+function getHealthCheckPath(): string {
+  return path.join(getConfigDir(), 'health-check.json');
 }
 
 export function sanitizeLogText(input?: string): string | undefined {
@@ -260,4 +265,28 @@ export function recordErrorLog(
 
 export function clearErrorLog(): void {
   atomicWriteJson(getErrorLogPath(), [], 0o600);
+}
+
+export function loadHealthCheckState(): PlaybackCheckStatus | null {
+  const hcPath = getHealthCheckPath();
+  try {
+    if (fs.existsSync(hcPath)) {
+      const raw = fs.readFileSync(hcPath, 'utf8');
+      const parsed = JSON.parse(raw) as PlaybackCheckStatus;
+      if (parsed && typeof parsed === 'object' && Array.isArray(parsed.issues)) {
+        return { ...parsed, running: false };
+      }
+    }
+  } catch (err) {
+    console.error('[config] Failed to read health-check.json:', err);
+  }
+  return null;
+}
+
+export function saveHealthCheckState(state: PlaybackCheckStatus): void {
+  try {
+    atomicWriteJson(getHealthCheckPath(), state, 0o600);
+  } catch (err) {
+    console.error('[config] Failed to persist health-check.json:', err);
+  }
 }

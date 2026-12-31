@@ -8,9 +8,13 @@ export type DuplicateKeepRule =
 
 export interface MediaPart {
   id: string;
+  key?: string;
   file: string;
   size: number;
   container?: string;
+  exists?: boolean;
+  accessible?: boolean;
+  duration?: number;
 }
 
 export interface MediaVersion {
@@ -289,6 +293,62 @@ export interface ErrorLogsResponse {
   warnCount: number;
 }
 
+export type PlaybackIssueSeverity = 'unplayable' | 'warning';
+
+export type PlaybackIssueCode =
+  | 'missing_file'
+  | 'inaccessible'
+  | 'empty_file'
+  | 'corrupt_header'
+  | 'invalid_container'
+  | 'stream_error'
+  | 'transcode_rejected'
+  | 'unanalyzed'
+  | 'unsupported_format'
+  | 'no_media';
+
+export interface PlaybackIssue {
+  id: string;
+  kind: 'item' | 'media';
+  ratingKey: string;
+  mediaId?: string;
+  mediaType: 'movie' | 'episode';
+  title: string;
+  subtitle?: string;
+  year?: number;
+  thumb?: string;
+  libraryKey: string;
+  libraryTitle: string;
+  filePath: string;
+  size: number;
+  videoResolution: string;
+  videoCodec?: string;
+  container?: string;
+  severity: PlaybackIssueSeverity;
+  code: PlaybackIssueCode;
+  reason: string;
+  checkedBy: 'metadata' | 'deep-probe';
+  checkedAt: string;
+}
+
+export interface PlaybackCheckStatus {
+  running: boolean;
+  scope: 'all' | 'movie' | 'episode';
+  libraryKey: string;
+  includeDecision: boolean;
+  startedAt?: string;
+  finishedAt?: string;
+  total: number;
+  scanned: number;
+  healthy: number;
+  unplayableCount: number;
+  warningCount: number;
+  currentTitle?: string;
+  cancelled?: boolean;
+  lastError?: string;
+  issues: PlaybackIssue[];
+}
+
 export interface DashboardStats {
   configured: boolean;
   demoMode: boolean;
@@ -306,6 +366,7 @@ export interface DashboardStats {
   duplicateFileCount: number;
   reclaimableBytes: number;
   totalReclaimedBytes: number;
+  unplayableCount: number;
   errorCount: number;
   libraries: LibrarySection[];
   drives: DriveStorageBreakdown[];

@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Sparkles,
   Tv,
+  VideoOff,
   X,
 } from 'lucide-react';
 import type { AppSettingsPublic } from '@shared/types';
@@ -24,6 +25,7 @@ export type NavTab =
   | 'duplicates'
   | 'movies'
   | 'shows'
+  | 'playback'
   | 'activity'
   | 'logs'
   | 'settings';
@@ -33,6 +35,7 @@ interface LayoutProps {
   onNavigate: (tab: NavTab) => void;
   settings: AppSettingsPublic;
   duplicateCount: number;
+  unplayableCount: number;
   errorCount: number;
   globalSearch: string;
   onGlobalSearchChange: (val: string) => void;
@@ -48,6 +51,7 @@ export function Layout({
   onNavigate,
   settings,
   duplicateCount,
+  unplayableCount,
   errorCount,
   globalSearch,
   onGlobalSearchChange,
@@ -70,6 +74,7 @@ export function Layout({
     { id: 'duplicates', label: 'Duplicates', icon: Copy, badge: duplicateCount, badgeTone: 'amber' },
     { id: 'movies', label: 'Movies', icon: Film },
     { id: 'shows', label: 'TV Shows', icon: Tv },
+    { id: 'playback', label: 'Playback Check', icon: VideoOff, badge: unplayableCount, badgeTone: 'rose' },
     { id: 'activity', label: 'Activity', icon: Activity },
     { id: 'logs', label: 'Error Logs', icon: FileWarning, badge: errorCount, badgeTone: 'rose' },
     { id: 'settings', label: 'Settings', icon: Settings },

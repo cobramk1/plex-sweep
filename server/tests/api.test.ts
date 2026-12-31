@@ -266,4 +266,61 @@ describe('PlexSweep API', () => {
     const afterClear = (await (await fetch(`${baseUrl}/api/logs`)).json()) as { total: number };
     assert.equal(afterClear.total, 0);
   });
+
+  it('detects missing and corrupt demo videos via playback health check endpoints', async () => {
+    const initialRes = await fetch(`${baseUrl}/api/health-check`);
+    assert.equal(initialRes.status, 200);
+    const initial = (await initialRes.json()) as {
+      issues: Array<{ ratingKey: string; code: string }>;
+      unplayableCount: number;
+    };
+    assert.ok(
+      initial.issues.some((i) => i.ratingKey === 'm-113' && i.code === 'missing_file'),
+      'Metadata audit should immediately detect Tenet (m-113) as missing'
+    );
+
+    const startRes = await fetch(`${baseUrl}/api/health-check/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'movie', libraryKey: 'all', includeDecision: false }),
+    });
+    assert.equal(startRes.status, 202);
+
+    // Wait for fast demo scan to finish
+    let done: { running: boolean; issues: Array<{ ratingKey: string; code: string }> } | null = null;
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 40));
+      const poll = (await (await fetch(`${baseUrl}/api/health-check`)).json()) as {
+        running: boolean;
+        issues: Array<{ ratingKey: string; code: string }>;
+      };
+      if (!poll.running) {
+        done = poll;
+        break;
+      }
+    }
+    assert.ok(done, 'Demo deep playback scan should finish quickly');
+    assert.ok(
+      done!.issues.some((i) => i.ratingKey === 'm-114' && i.code === 'corrupt_header'),
+      'Deep scan should detect 2001 (m-114) corrupt header'
+    );
+
+    const singleBad = (await (
+      await fetch(`${baseUrl}/api/health-check/item`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ratingKey: 'm-114' }),
+      })
+    ).json()) as { ok: boolean };
+    assert.equal(singleBad.ok, false);
+
+    const singleGood = (await (
+      await fetch(`${baseUrl}/api/health-check/item`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ratingKey: 'm-106' }),
+      })
+    ).json()) as { ok: boolean };
+    assert.equal(singleGood.ok, true);
+  });
 });
