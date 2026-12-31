@@ -53,10 +53,16 @@ export function VideoPlayerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const activeSessionRef = useRef<string>('');
+  const nativeHlsFallbackRef = useRef(false);
 
-  const [mode, setMode] = useState<'direct' | 'transcode'>('direct');
+  const [modeOverride, setModeOverride] = useState<{
+    key: string;
+    mode: 'direct' | 'transcode';
+  } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
+
+  const targetKey = target ? `${target.ratingKey}:${target.mediaId ?? ''}` : '';
 
   const plan = useMemo(
     () =>
@@ -71,12 +77,14 @@ export function VideoPlayerModal({
     [target]
   );
 
+  const mode: 'direct' | 'transcode' =
+    modeOverride && modeOverride.key === targetKey
+      ? modeOverride.mode
+      : (plan?.recommendedMode ?? 'transcode');
+
   useEffect(() => {
-    if (!target || !plan) return;
-    setMode(plan.recommendedMode);
     setMediaError(null);
-    setNonce((n) => n + 1);
-  }, [target, plan]);
+  }, [targetKey]);
 
   useEffect(() => {
     if (!target) return;
@@ -103,6 +111,7 @@ export function VideoPlayerModal({
       activeSessionRef.current = '';
     }
     setMediaError(null);
+    nativeHlsFallbackRef.current = false;
 
     if (mode === 'direct') {
       const params = new URLSearchParams({
@@ -144,8 +153,22 @@ export function VideoPlayerModal({
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
+          if (
+            !nativeHlsFallbackRef.current &&
+            video.canPlayType('application/vnd.apple.mpegurl')
+          ) {
+            nativeHlsFallbackRef.current = true;
+            hls.destroy();
+            hlsRef.current = null;
+            video.src = hlsUrl;
+            video.load();
+            void video.play().catch(() => {});
+            return;
+          }
+          const httpCode = data.response?.code;
+          const codeInfo = httpCode ? `HTTP ${httpCode} — ` : '';
           setMediaError(
-            `HLS transcode error (${data.type}: ${data.details}). Plex may have failed to start transcoding or the file is corrupt.`
+            `HLS transcode error (${codeInfo}${data.type}: ${data.details}). Plex may have failed to start transcoding or the file is corrupt.`
           );
           hls.destroy();
           hlsRef.current = null;
@@ -182,7 +205,7 @@ export function VideoPlayerModal({
 
   const switchMode = (next: 'direct' | 'transcode') => {
     setMediaError(null);
-    setMode(next);
+    setModeOverride({ key: targetKey, mode: next });
     setNonce((n) => n + 1);
   };
 
@@ -305,6 +328,19 @@ export function VideoPlayerModal({
               onError={(e) => {
                 if (mode === 'transcode' && hlsRef.current) return;
                 const err = e.currentTarget.error;
+                const userForcedDirect = Boolean(
+                  modeOverride && modeOverride.key === targetKey && modeOverride.mode === 'direct'
+                );
+                if (
+                  mode === 'direct' &&
+                  !userForcedDirect &&
+                  (err?.code === 3 || err?.code === 4)
+                ) {
+                  setMediaError(null);
+                  setModeOverride({ key: targetKey, mode: 'transcode' });
+                  setNonce((n) => n + 1);
+                  return;
+                }
                 const reason =
                   err?.code === 2
                     ? 'Network error while streaming from Plex.'

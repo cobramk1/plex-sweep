@@ -793,6 +793,16 @@ export function createApp(): express.Express {
       const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
       const upstream = await client.proxyTranscodeResource(rawPath, controller.signal);
       if (!upstream.ok || !upstream.body) {
+        if (upstream.status >= 500) {
+          recordErrorLog({
+            level: 'error',
+            source: 'plex',
+            message: `Plex HLS segment failed (HTTP ${upstream.status})`,
+            statusCode: upstream.status,
+            endpoint: 'GET /api/plex/hls/proxy',
+            details: rawPath,
+          });
+        }
         res.status(upstream.status >= 400 ? upstream.status : 502).end();
         return;
       }
