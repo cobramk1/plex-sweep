@@ -20,30 +20,7 @@
   - **Demo Mode** built in so you can test every feature immediately without connecting a live Plex server.
   - Plex token is stored server-side in `/app/config/settings.json` (mode `0600`) and masked in API responses.
 
-## Deploy with GitHub + Portainer
-
-### 1. Push this project to a new GitHub repository
-
-Create an empty repository on GitHub (for example, `plex-sweep`), then run:
-
-```bash
-cd /Users/liamsumpton/.gemini/antigravity/scratch/plex-sweep
-git init -b main
-git config user.name "Your Name"
-git config user.email "you@example.com"
-git add .
-git commit -m "Initial PlexSweep release"
-git remote add origin https://github.com/cobramk1/plex-sweep.git
-git push -u origin main
-```
-
-Once pushed, the included GitHub Actions workflow (`.github/workflows/docker-publish.yml`) automatically builds and publishes a multi-arch (`amd64` + `arm64`) image to:
-
-```text
-ghcr.io/cobramk1/plex-sweep:latest
-```
-
-### 2. Deploy in Portainer
+### 1. Deploy in Portainer
 
 #### Option A: Stacks → Repository (builds directly on your server)
 1. In **Portainer**, open **Stacks** → **+ Add stack**.
