@@ -8,6 +8,7 @@ import type {
   DuplicatesResponse,
   ErrorLogsResponse,
   LibraryItemsResponse,
+  LibraryScanProgress,
   MediaItemDetail,
   PlaybackCheckStatus,
   PlaybackIssue,
@@ -84,6 +85,7 @@ export const api = {
   },
   getItemDetail: (ratingKey: string) =>
     requestJson<MediaItemDetail>(`/api/library/items/${encodeURIComponent(ratingKey)}`),
+  getScanProgress: () => requestJson<LibraryScanProgress>('/api/library/progress'),
   refreshLibrary: () =>
     requestJson<{
       ok: boolean;

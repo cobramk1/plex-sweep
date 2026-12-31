@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2 } from 'lucide-react';
 import type {
   AppSettingsPublic,
   DashboardStats,
   DeleteResponse,
   DuplicateGroup,
+  LibraryScanProgress,
 } from '@shared/types';
 import { BulkActionBar } from './components/BulkActionBar';
 import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { Layout, type NavTab } from './components/Layout';
+import { LoadingProgressCard } from './components/LoadingProgress';
 import { MediaDetailModal } from './components/MediaDetailModal';
 import { Onboarding } from './components/Onboarding';
 import { VideoPlayerModal, type PlayTarget } from './components/VideoPlayerModal';
@@ -29,6 +30,7 @@ function PlexSweepShell() {
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [scanProgress, setScanProgress] = useState<LibraryScanProgress | null>(null);
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -61,6 +63,32 @@ function PlexSweepShell() {
     loadOverview();
   }, [loadOverview]);
 
+  useEffect(() => {
+    if (!loading && !refreshing) {
+      setScanProgress(null);
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const progress = await api.getScanProgress();
+        if (!cancelled) {
+          setScanProgress(progress);
+        }
+      } catch {
+        // Ignore transient polling failures
+      }
+    };
+
+    void poll();
+    const timer = window.setInterval(poll, 500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loading, refreshing]);
+
   const handleRefresh = async () => {
     setRefreshing(true);
     setError(null);
@@ -90,14 +118,24 @@ function PlexSweepShell() {
   const handleSettingsUpdated = async (next: AppSettingsPublic) => {
     setSettings(next);
     clear();
-    await loadOverview();
-    setRefreshNonce((n) => n + 1);
+    setRefreshing(true);
+    try {
+      await loadOverview();
+      setRefreshNonce((n) => n + 1);
+    } finally {
+      setRefreshing(false);
+    }
   };
 
   const handleDeleteCompleted = async (response: DeleteResponse) => {
     if (!response.dryRun && response.succeeded > 0) {
-      await loadOverview();
-      setRefreshNonce((n) => n + 1);
+      setRefreshing(true);
+      try {
+        await loadOverview();
+        setRefreshNonce((n) => n + 1);
+      } finally {
+        setRefreshing(false);
+      }
     } else {
       // Reload dashboard/activity so dry-run entries appear
       const dash = await api.getDashboard();
@@ -108,10 +146,11 @@ function PlexSweepShell() {
 
   if (loading || !settings) {
     return (
-      <div className="flex min-h-screen items-center justify-center gap-3 text-slate-400">
-        <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
-        <span>Starting PlexSweep...</span>
-      </div>
+      <LoadingProgressCard
+        fullScreen
+        progress={scanProgress}
+        title={settings?.serverName ? `Loading ${settings.serverName}...` : 'Loading PlexSweep...'}
+      />
     );
   }
 
@@ -120,6 +159,7 @@ function PlexSweepShell() {
       <Onboarding
         onConfigured={async (next) => {
           setActiveTab('dashboard');
+          setLoading(true);
           await handleSettingsUpdated(next);
         }}
       />
@@ -148,6 +188,7 @@ function PlexSweepShell() {
         }
       }}
       refreshing={refreshing}
+      scanProgress={scanProgress}
       onRefresh={handleRefresh}
       onResetDemo={handleResetDemo}
     >
@@ -190,6 +231,7 @@ function PlexSweepShell() {
           mediaType="movie"
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
+          scanProgress={scanProgress}
           onOpenDetail={setDetailRatingKey}
           onPlay={setPlayTarget}
         />
@@ -200,6 +242,7 @@ function PlexSweepShell() {
           mediaType="show"
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
+          scanProgress={scanProgress}
           onOpenDetail={setDetailRatingKey}
           onPlay={setPlayTarget}
         />

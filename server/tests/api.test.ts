@@ -366,4 +366,34 @@ describe('PlexSweep API', () => {
       assert.equal(r.status, 400, `Expected 400 for unsafe HLS proxy path: ${p}`);
     }
   });
+
+  it('exposes live scan progress on GET /api/library/progress across library refresh', async () => {
+    const beforeRes = await fetch(`${baseUrl}/api/library/progress`);
+    assert.equal(beforeRes.status, 200);
+    const before = (await beforeRes.json()) as {
+      scanning: boolean;
+      stage: string;
+      percent: number;
+      updatedAt: string;
+    };
+    assert.equal(typeof before.scanning, 'boolean');
+    assert.equal(typeof before.percent, 'number');
+    assert.ok(before.updatedAt);
+
+    const refreshRes = await fetch(`${baseUrl}/api/library/refresh`, { method: 'POST' });
+    assert.equal(refreshRes.status, 200);
+
+    const afterRes = await fetch(`${baseUrl}/api/library/progress`);
+    assert.equal(afterRes.status, 200);
+    const after = (await afterRes.json()) as {
+      scanning: boolean;
+      stage: string;
+      percent: number;
+      message: string;
+    };
+    assert.equal(after.scanning, false);
+    assert.equal(after.stage, 'complete');
+    assert.equal(after.percent, 100);
+    assert.ok(after.message.length > 0);
+  });
 });

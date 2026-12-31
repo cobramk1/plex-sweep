@@ -10,6 +10,7 @@ import type {
   DuplicatesResponse,
   EpisodeItem,
   LibraryItemsResponse,
+  LibraryScanProgress,
   LibrarySection,
   MediaItem,
   MediaItemDetail,
@@ -57,6 +58,32 @@ interface LibrarySnapshot {
 const SNAPSHOT_TTL_MS = 10 * 60_000;
 let cachedSnapshot: LibrarySnapshot | null = null;
 let inFlightSnapshot: { sig: string; promise: Promise<LibrarySnapshot> } | null = null;
+
+let scanProgress: LibraryScanProgress = {
+  scanning: false,
+  stage: 'idle',
+  percent: 0,
+  message: '',
+  libraryIndex: 0,
+  totalLibraries: 0,
+  fetchedItems: 0,
+  updatedAt: new Date().toISOString(),
+};
+
+function setScanProgress(patch: Partial<LibraryScanProgress>): void {
+  const nextPercent =
+    patch.percent !== undefined ? Math.min(100, Math.max(0, patch.percent)) : scanProgress.percent;
+  scanProgress = {
+    ...scanProgress,
+    ...patch,
+    percent: nextPercent,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function getScanProgress(): LibraryScanProgress {
+  return { ...scanProgress };
+}
 
 function settingsSignature(s: AppSettingsStored): string {
   return JSON.stringify({
@@ -114,137 +141,244 @@ async function buildSnapshot(
   let allowMediaDeletion: boolean | null = settings.demoMode ? true : null;
   const episodesByShowKey = new Map<string, EpisodeItem[]>();
 
-  if (settings.demoMode) {
-    const demo = getDemoStore();
-    const enabled = settings.enabledLibraryKeys;
-    libraries = demo.libraries
-      .filter((lib) => enabled.length === 0 || enabled.includes(lib.key))
-      .map((l) => ({ ...l, itemCount: 0, totalSize: 0 }));
-    const allowedKeys = new Set(libraries.map((l) => l.key));
+  setScanProgress({
+    scanning: true,
+    stage: 'connecting',
+    percent: 5,
+    message: settings.demoMode ? 'Loading demo library...' : 'Connecting to Plex server...',
+    currentLibrary: undefined,
+    libraryIndex: 0,
+    totalLibraries: 0,
+    fetchedItems: 0,
+    totalItems: undefined,
+    startedAt: new Date().toISOString(),
+    error: undefined,
+  });
 
-    movies = demo.movies
-      .filter((m) => allowedKeys.has(m.libraryKey))
-      .map((m) => ({ ...m, media: m.media.map((v) => ({ ...v })) }));
-    shows = demo.shows
-      .filter((s) => allowedKeys.has(s.libraryKey))
-      .map((s) => ({ ...s, media: [] }));
-    for (const ep of demo.episodes) {
-      if (!allowedKeys.has(ep.libraryKey)) continue;
-      const list = episodesByShowKey.get(ep.showRatingKey) || [];
-      list.push({ ...ep, media: ep.media.map((v) => ({ ...v })) });
-      episodesByShowKey.set(ep.showRatingKey, list);
-    }
-  } else if (settings.plexUrl && settings.plexToken) {
-    const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
-    const allLibs = await client.getLibraries();
-    allowMediaDeletion = await client.getAllowMediaDeletion();
-    const enabled = settings.enabledLibraryKeys;
-    libraries = allLibs.filter((lib) => enabled.length === 0 || enabled.includes(lib.key));
+  try {
+    if (settings.demoMode) {
+      setScanProgress({
+        stage: 'scanning_library',
+        percent: 50,
+        message: 'Loading demo movies & TV shows...',
+      });
+      const demo = getDemoStore();
+      const enabled = settings.enabledLibraryKeys;
+      libraries = demo.libraries
+        .filter((lib) => enabled.length === 0 || enabled.includes(lib.key))
+        .map((l) => ({ ...l, itemCount: 0, totalSize: 0 }));
+      const allowedKeys = new Set(libraries.map((l) => l.key));
 
-    // Scan libraries sequentially to avoid overwhelming Plex's SQLite database
-    for (const section of libraries) {
-      if (section.type === 'movie') {
-        const items = await client.getMoviesInSection(section);
-        movies.push(...items);
-      } else {
-        const { shows: sectionShows, episodes } = await client.getShowsAndEpisodesInSection(section);
-        shows.push(...sectionShows);
-        for (const ep of episodes) {
-          const list = episodesByShowKey.get(ep.showRatingKey) || [];
-          list.push(ep);
-          episodesByShowKey.set(ep.showRatingKey, list);
+      movies = demo.movies
+        .filter((m) => allowedKeys.has(m.libraryKey))
+        .map((m) => ({ ...m, media: m.media.map((v) => ({ ...v })) }));
+      shows = demo.shows
+        .filter((s) => allowedKeys.has(s.libraryKey))
+        .map((s) => ({ ...s, media: [] }));
+      for (const ep of demo.episodes) {
+        if (!allowedKeys.has(ep.libraryKey)) continue;
+        const list = episodesByShowKey.get(ep.showRatingKey) || [];
+        list.push({ ...ep, media: ep.media.map((v) => ({ ...v })) });
+        episodesByShowKey.set(ep.showRatingKey, list);
+      }
+      setScanProgress({
+        stage: 'analyzing',
+        percent: 85,
+        totalLibraries: libraries.length,
+        libraryIndex: libraries.length,
+        fetchedItems: movies.length + shows.length,
+        message: 'Analyzing demo library...',
+      });
+    } else if (settings.plexUrl && settings.plexToken) {
+      const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
+      const allLibs = await client.getLibraries();
+      allowMediaDeletion = await client.getAllowMediaDeletion();
+      const enabled = settings.enabledLibraryKeys;
+      libraries = allLibs.filter((lib) => enabled.length === 0 || enabled.includes(lib.key));
+
+      setScanProgress({
+        percent: 10,
+        totalLibraries: libraries.length,
+        message:
+          libraries.length > 0
+            ? `Found ${libraries.length} librar${libraries.length === 1 ? 'y' : 'ies'} to scan...`
+            : 'No libraries selected.',
+      });
+
+      const perLib = 78 / Math.max(1, libraries.length);
+
+      // Scan libraries sequentially to avoid overwhelming Plex's SQLite database
+      for (let i = 0; i < libraries.length; i++) {
+        const section = libraries[i];
+        const basePct = 10 + i * perLib;
+        setScanProgress({
+          stage: 'scanning_library',
+          currentLibrary: section.title,
+          libraryIndex: i + 1,
+          fetchedItems: 0,
+          totalItems: undefined,
+          percent: Math.round(basePct),
+          message: `Scanning "${section.title}"...`,
+        });
+
+        if (section.type === 'movie') {
+          const items = await client.getMoviesInSection(section, ({ fetched, total }) => {
+            const frac = total && total > 0 ? Math.min(1, fetched / total) : 0.5;
+            setScanProgress({
+              percent: Math.round(basePct + frac * perLib),
+              fetchedItems: fetched,
+              totalItems: total,
+              message: total
+                ? `Scanning "${section.title}" (${fetched.toLocaleString()} / ${total.toLocaleString()} movies)...`
+                : `Scanning "${section.title}" (${fetched.toLocaleString()} movies)...`,
+            });
+          });
+          movies.push(...items);
+        } else {
+          const { shows: sectionShows, episodes } = await client.getShowsAndEpisodesInSection(
+            section,
+            ({ phase, fetched, total }) => {
+              const frac = total && total > 0 ? Math.min(1, fetched / total) : 0.5;
+              const phaseStart = phase === 'shows' ? basePct : basePct + perLib * 0.25;
+              const phaseSpan = phase === 'shows' ? perLib * 0.25 : perLib * 0.75;
+              const label = phase === 'shows' ? 'shows' : 'episodes';
+              setScanProgress({
+                percent: Math.round(phaseStart + frac * phaseSpan),
+                fetchedItems: fetched,
+                totalItems: total,
+                message: total
+                  ? `Scanning "${section.title}" ${label} (${fetched.toLocaleString()} / ${total.toLocaleString()})...`
+                  : `Scanning "${section.title}" ${label} (${fetched.toLocaleString()})...`,
+              });
+            }
+          );
+          shows.push(...sectionShows);
+          for (const ep of episodes) {
+            const list = episodesByShowKey.get(ep.showRatingKey) || [];
+            list.push(ep);
+            episodesByShowKey.set(ep.showRatingKey, list);
+          }
         }
       }
     }
-  }
 
-  // Compute duplicate groups
-  const movieDuplicates = findMovieDuplicates(movies);
-  const showDuplicates = findShowDuplicates(shows, episodesByShowKey);
-  const allDuplicates = [...movieDuplicates, ...showDuplicates].sort(
-    (a, b) => b.reclaimableSize - a.reclaimableSize
-  );
+    setScanProgress({
+      stage: 'analyzing',
+      currentLibrary: undefined,
+      percent: 90,
+      message: 'Detecting duplicate movies, shows & episodes...',
+    });
 
-  // Mark movies & shows that participate in any duplicate group
-  const duplicateMovieKeys = new Set<string>();
-  for (const g of movieDuplicates) {
-    for (const e of g.entries) {
-      duplicateMovieKeys.add(e.ratingKey);
-    }
-  }
-  for (const m of movies) {
-    m.hasDuplicates = m.media.length > 1 || duplicateMovieKeys.has(m.ratingKey);
-  }
+    // Compute duplicate groups
+    const movieDuplicates = findMovieDuplicates(movies);
+    const showDuplicates = findShowDuplicates(shows, episodesByShowKey);
+    const allDuplicates = [...movieDuplicates, ...showDuplicates].sort(
+      (a, b) => b.reclaimableSize - a.reclaimableSize
+    );
 
-  const duplicateShowKeys = new Set<string>();
-  const duplicateEpCountByShow = new Map<string, number>();
-  for (const [showKey, eps] of episodesByShowKey.entries()) {
-    const multiCount = eps.filter((ep) => ep.media.length > 1).length;
-    if (multiCount > 0) {
-      duplicateEpCountByShow.set(showKey, multiCount);
-    }
-  }
-  for (const g of showDuplicates) {
-    if (g.mediaType === 'show') {
-      for (const e of g.entries) duplicateShowKeys.add(e.ratingKey);
-    } else if (g.mediaType === 'episode') {
+    // Mark movies & shows that participate in any duplicate group
+    const duplicateMovieKeys = new Set<string>();
+    for (const g of movieDuplicates) {
       for (const e of g.entries) {
-        for (const [showKey, eps] of episodesByShowKey.entries()) {
-          if (eps.some((ep) => ep.ratingKey === e.ratingKey)) {
-            duplicateShowKeys.add(showKey);
-            if (!duplicateEpCountByShow.has(showKey)) {
-              duplicateEpCountByShow.set(showKey, 1);
+        duplicateMovieKeys.add(e.ratingKey);
+      }
+    }
+    for (const m of movies) {
+      m.hasDuplicates = m.media.length > 1 || duplicateMovieKeys.has(m.ratingKey);
+    }
+
+    const duplicateShowKeys = new Set<string>();
+    const duplicateEpCountByShow = new Map<string, number>();
+    for (const [showKey, eps] of episodesByShowKey.entries()) {
+      const multiCount = eps.filter((ep) => ep.media.length > 1).length;
+      if (multiCount > 0) {
+        duplicateEpCountByShow.set(showKey, multiCount);
+      }
+    }
+    for (const g of showDuplicates) {
+      if (g.mediaType === 'show') {
+        for (const e of g.entries) duplicateShowKeys.add(e.ratingKey);
+      } else if (g.mediaType === 'episode') {
+        for (const e of g.entries) {
+          for (const [showKey, eps] of episodesByShowKey.entries()) {
+            if (eps.some((ep) => ep.ratingKey === e.ratingKey)) {
+              duplicateShowKeys.add(showKey);
+              if (!duplicateEpCountByShow.has(showKey)) {
+                duplicateEpCountByShow.set(showKey, 1);
+              }
             }
           }
         }
       }
     }
-  }
-  for (const s of shows) {
-    s.duplicateEpisodeCount = duplicateEpCountByShow.get(s.ratingKey) || 0;
-    s.hasDuplicates = duplicateShowKeys.has(s.ratingKey) || s.duplicateEpisodeCount > 0;
-  }
-
-  // Update library item counts and sizes
-  const libMap = new Map(libraries.map((l) => [l.key, l]));
-  for (const m of movies) {
-    const lib = libMap.get(m.libraryKey);
-    if (lib) {
-      lib.itemCount += 1;
-      lib.totalSize += m.totalSize;
+    for (const s of shows) {
+      s.duplicateEpisodeCount = duplicateEpCountByShow.get(s.ratingKey) || 0;
+      s.hasDuplicates = duplicateShowKeys.has(s.ratingKey) || s.duplicateEpisodeCount > 0;
     }
-  }
-  for (const s of shows) {
-    const lib = libMap.get(s.libraryKey);
-    if (lib) {
-      lib.itemCount += 1;
-      lib.totalSize += s.totalSize;
+
+    // Update library item counts and sizes
+    const libMap = new Map(libraries.map((l) => [l.key, l]));
+    for (const m of movies) {
+      const lib = libMap.get(m.libraryKey);
+      if (lib) {
+        lib.itemCount += 1;
+        lib.totalSize += m.totalSize;
+      }
     }
+    for (const s of shows) {
+      const lib = libMap.get(s.libraryKey);
+      if (lib) {
+        lib.itemCount += 1;
+        lib.totalSize += s.totalSize;
+      }
+    }
+
+    setScanProgress({
+      percent: 95,
+      message: 'Calculating drive storage breakdown...',
+    });
+
+    const drives = computeDriveBreakdown(movies, episodesByShowKey, allDuplicates, {
+      probeHostFs: !settings.demoMode,
+      demoMode: settings.demoMode,
+      driveLabels: settings.driveLabels,
+    });
+
+    const snapshot: LibrarySnapshot = {
+      libraries,
+      drives,
+      movies,
+      shows,
+      episodesByShowKey,
+      movieDuplicates,
+      showDuplicates,
+      allDuplicates,
+      allowMediaDeletion,
+      scannedAt: new Date().toISOString(),
+      timestamp: Date.now(),
+      settingsSignature: sig,
+    };
+
+    cachedSnapshot = snapshot;
+    setScanProgress({
+      scanning: false,
+      stage: 'complete',
+      percent: 100,
+      message: 'Library scan complete.',
+      currentLibrary: undefined,
+    });
+    return snapshot;
+  } catch (err) {
+    const errorMsg = err instanceof Error ? err.message : 'Library scan failed.';
+    setScanProgress({
+      scanning: false,
+      stage: 'error',
+      message: errorMsg,
+      error: errorMsg,
+      currentLibrary: undefined,
+    });
+    throw err;
   }
-
-  const drives = computeDriveBreakdown(movies, episodesByShowKey, allDuplicates, {
-    probeHostFs: !settings.demoMode,
-    demoMode: settings.demoMode,
-    driveLabels: settings.driveLabels,
-  });
-
-  const snapshot: LibrarySnapshot = {
-    libraries,
-    drives,
-    movies,
-    shows,
-    episodesByShowKey,
-    movieDuplicates,
-    showDuplicates,
-    allDuplicates,
-    allowMediaDeletion,
-    scannedAt: new Date().toISOString(),
-    timestamp: Date.now(),
-    settingsSignature: sig,
-  };
-
-  cachedSnapshot = snapshot;
-  return snapshot;
 }
 
 export async function getDashboardStats(): Promise<DashboardStats> {

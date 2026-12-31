@@ -39,6 +39,29 @@ export interface MediaVersion {
   qualityScore: number;
 }
 
+export type LibraryScanStage =
+  | 'idle'
+  | 'connecting'
+  | 'scanning_library'
+  | 'analyzing'
+  | 'complete'
+  | 'error';
+
+export interface LibraryScanProgress {
+  scanning: boolean;
+  stage: LibraryScanStage;
+  percent: number;
+  message: string;
+  currentLibrary?: string;
+  libraryIndex: number;
+  totalLibraries: number;
+  fetchedItems: number;
+  totalItems?: number;
+  startedAt?: string;
+  updatedAt: string;
+  error?: string;
+}
+
 export interface LibrarySection {
   key: string;
   title: string;

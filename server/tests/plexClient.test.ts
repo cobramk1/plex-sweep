@@ -198,32 +198,49 @@ after(async () => {
 });
 
 describe('PlexClient pagination and timeouts', () => {
-  it('collects all pages for movies and TV episodes', async () => {
+  it('collects all pages for movies and TV episodes and emits progress callbacks', async () => {
     const client = new PlexClient(baseUrl, 'token', 'client-id');
-    const movies = await client.getMoviesInSection({
-      key: '1',
-      title: 'Movies',
-      type: 'movie',
-      itemCount: 0,
-      totalSize: 0,
-    });
+    const movieUpdates: Array<{ fetched: number; total?: number }> = [];
+    const movies = await client.getMoviesInSection(
+      {
+        key: '1',
+        title: 'Movies',
+        type: 'movie',
+        itemCount: 0,
+        totalSize: 0,
+      },
+      (info) => movieUpdates.push(info)
+    );
     assert.equal(movies.length, 3);
     assert.deepEqual(
       movies.map((m) => m.title),
       ['Movie One', 'Movie Two', 'Movie Three']
     );
+    assert.deepEqual(movieUpdates, [
+      { fetched: 2, total: 3 },
+      { fetched: 3, total: 3 },
+    ]);
 
-    const { shows, episodes } = await client.getShowsAndEpisodesInSection({
-      key: '2',
-      title: 'TV Shows',
-      type: 'show',
-      itemCount: 0,
-      totalSize: 0,
-    });
+    const tvUpdates: Array<{ phase: 'shows' | 'episodes'; fetched: number; total?: number }> = [];
+    const { shows, episodes } = await client.getShowsAndEpisodesInSection(
+      {
+        key: '2',
+        title: 'TV Shows',
+        type: 'show',
+        itemCount: 0,
+        totalSize: 0,
+      },
+      (info) => tvUpdates.push(info)
+    );
     assert.equal(shows.length, 1);
     assert.equal(episodes.length, 3);
     assert.equal(shows[0].totalSize, 1750);
     assert.equal(shows[0].highestResolution, '4K');
+    assert.deepEqual(tvUpdates, [
+      { phase: 'shows', fetched: 1, total: 1 },
+      { phase: 'episodes', fetched: 2, total: 3 },
+      { phase: 'episodes', fetched: 3, total: 3 },
+    ]);
   });
 
   it('returns an actionable error message when a Plex request times out', async () => {

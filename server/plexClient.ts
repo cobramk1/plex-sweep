@@ -525,7 +525,8 @@ export class PlexClient {
 
   private async fetchPaginatedMetadata(
     endpoint: string,
-    pageSize = METADATA_PAGE_SIZE
+    pageSize = METADATA_PAGE_SIZE,
+    onProgress?: (info: { fetched: number; total?: number }) => void
   ): Promise<RawMetadata[]> {
     const collected: RawMetadata[] = [];
     const sep = endpoint.includes('?') ? '&' : '?';
@@ -551,6 +552,8 @@ export class PlexClient {
         container?.totalSize !== undefined ? Number(container.totalSize) : undefined;
       const pageReturned =
         container?.size !== undefined ? Number(container.size) : items.length;
+
+      onProgress?.({ fetched: collected.length, total: totalSize });
 
       if (pageReturned === 0) break;
       start += items.length;
@@ -631,23 +634,35 @@ export class PlexClient {
       }));
   }
 
-  async getMoviesInSection(section: LibrarySection): Promise<MediaItem[]> {
+  async getMoviesInSection(
+    section: LibrarySection,
+    onProgress?: (info: { fetched: number; total?: number }) => void
+  ): Promise<MediaItem[]> {
     const items = await this.fetchPaginatedMetadata(
-      `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`
+      `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
+      METADATA_PAGE_SIZE,
+      onProgress
     );
     return items.map((raw) => mapRawToMediaItem(raw, section, 'movie'));
   }
 
-  async getShowsAndEpisodesInSection(section: LibrarySection): Promise<{
+  async getShowsAndEpisodesInSection(
+    section: LibrarySection,
+    onProgress?: (info: { phase: 'shows' | 'episodes'; fetched: number; total?: number }) => void
+  ): Promise<{
     shows: MediaItem[];
     episodes: EpisodeItem[];
   }> {
     // Fetch shows first, then episodes sequentially to avoid overloading Plex SQLite
     const rawShows = await this.fetchPaginatedMetadata(
-      `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`
+      `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
+      METADATA_PAGE_SIZE,
+      onProgress ? (info) => onProgress({ phase: 'shows', ...info }) : undefined
     );
     const rawEpisodes = await this.fetchPaginatedMetadata(
-      `/library/sections/${encodeURIComponent(section.key)}/all?type=4`
+      `/library/sections/${encodeURIComponent(section.key)}/all?type=4`,
+      METADATA_PAGE_SIZE,
+      onProgress ? (info) => onProgress({ phase: 'episodes', ...info }) : undefined
     );
 
     const shows = rawShows.map((raw) => mapRawToMediaItem(raw, section, 'show'));

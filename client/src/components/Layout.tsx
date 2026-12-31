@@ -18,7 +18,8 @@ import {
   VideoOff,
   X,
 } from 'lucide-react';
-import type { AppSettingsPublic } from '@shared/types';
+import type { AppSettingsPublic, LibraryScanProgress } from '@shared/types';
+import { ScanProgressBanner, TopProgressBar } from './LoadingProgress';
 
 export type NavTab =
   | 'dashboard'
@@ -41,6 +42,7 @@ interface LayoutProps {
   onGlobalSearchChange: (val: string) => void;
   onGlobalSearchSubmit: () => void;
   refreshing: boolean;
+  scanProgress?: LibraryScanProgress | null;
   onRefresh: () => void;
   onResetDemo: () => void;
   children: ReactNode;
@@ -57,6 +59,7 @@ export function Layout({
   onGlobalSearchChange,
   onGlobalSearchSubmit,
   refreshing,
+  scanProgress,
   onRefresh,
   onResetDemo,
   children,
@@ -274,9 +277,17 @@ export function Layout({
               </button>
             )}
           </div>
+          <TopProgressBar
+            active={refreshing || Boolean(scanProgress?.scanning)}
+            progress={scanProgress}
+          />
         </header>
 
         <main className="flex-1 px-4 py-6 pb-28 sm:px-6 lg:px-8 max-w-[1600px] w-full mx-auto">
+          <ScanProgressBanner
+            active={refreshing || Boolean(scanProgress?.scanning)}
+            progress={scanProgress}
+          />
           {children}
         </main>
       </div>

@@ -32,6 +32,7 @@ import {
   getDashboardStats,
   getItemDetail,
   getPlaybackCheckStatus,
+  getScanProgress,
   getSnapshot,
   invalidateCache,
   queryDuplicates,
@@ -292,6 +293,10 @@ export function createApp(): express.Express {
     } catch (err) {
       next(err);
     }
+  });
+
+  app.get('/api/library/progress', (_req, res) => {
+    res.json(getScanProgress());
   });
 
   app.post('/api/library/refresh', async (_req, res, next) => {

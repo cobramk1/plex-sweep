@@ -9,13 +9,18 @@ import {
   Film,
   LayoutGrid,
   List,
-  Loader2,
   Play,
   Square,
   Star,
   Tv,
 } from 'lucide-react';
-import type { DeleteTarget, LibraryItemsResponse, MediaItem } from '@shared/types';
+import type {
+  DeleteTarget,
+  LibraryItemsResponse,
+  LibraryScanProgress,
+  MediaItem,
+} from '@shared/types';
+import { LoadingProgressCard } from '../components/LoadingProgress';
 import type { PlayTarget } from '../components/VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import { api } from '../lib/api';
@@ -25,6 +30,7 @@ interface LibraryProps {
   mediaType: 'movie' | 'show';
   globalSearch: string;
   refreshNonce: number;
+  scanProgress?: LibraryScanProgress | null;
   onOpenDetail: (ratingKey: string) => void;
   onPlay: (target: PlayTarget) => void;
 }
@@ -43,7 +49,14 @@ function itemToTarget(item: MediaItem): DeleteTarget {
   };
 }
 
-export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail, onPlay }: LibraryProps) {
+export function Library({
+  mediaType,
+  globalSearch,
+  refreshNonce,
+  scanProgress,
+  onOpenDetail,
+  onPlay,
+}: LibraryProps) {
   const { isSelected, toggleWithRange, selectMany, deselectMany } = useSelection();
   const [data, setData] = useState<LibraryItemsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -287,12 +300,23 @@ export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail, o
         </div>
       </div>
 
+      {/* Inline loading bar when filtering or paging existing results */}
+      {loading && data && (
+        <div
+          className="h-1 w-full overflow-hidden rounded-full bg-slate-800/80"
+          role="progressbar"
+          aria-label="Updating library view"
+        >
+          <div className="animate-progress-indeterminate h-full w-1/3 rounded-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400" />
+        </div>
+      )}
+
       {/* Content */}
       {loading && !data ? (
-        <div className="flex h-64 items-center justify-center gap-3 text-slate-400">
-          <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
-          <span>Loading library...</span>
-        </div>
+        <LoadingProgressCard
+          progress={scanProgress}
+          title={mediaType === 'movie' ? 'Loading Movies...' : 'Loading TV Shows...'}
+        />
       ) : error ? (
         <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 p-5 text-sm text-rose-200">
           {error}
