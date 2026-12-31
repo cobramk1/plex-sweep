@@ -1091,7 +1091,7 @@ export async function startPlaybackCheck(options?: {
   // Run asynchronously with modest concurrency so Plex isn't overloaded
   void (async () => {
     let index = 0;
-    const concurrency = 4;
+    const concurrency = 2;
 
     const worker = async () => {
       while (true) {

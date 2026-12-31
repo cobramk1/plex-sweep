@@ -38,10 +38,67 @@ function stripHtml(raw: string): string {
     .trim();
 }
 
+function getErrorCode(err: unknown): string {
+  if (!err || typeof err !== 'object') return '';
+  const e = err as { code?: string; cause?: { code?: string } };
+  return String(e.cause?.code || e.code || '').trim();
+}
+
+function isTransientSocketError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } };
+  const code = getErrorCode(err).toUpperCase();
+  const msg = `${e.message || ''} ${e.cause?.message || ''}`.toLowerCase();
+  return (
+    code === 'UND_ERR_SOCKET' ||
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ERR_SOCKET_CLOSED' ||
+    msg.includes('other side closed') ||
+    msg.includes('und_err_socket') ||
+    msg.includes('socket hang up')
+  );
+}
+
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  maxRetries = 2
+): Promise<Response> {
+  const backoffMs = [250, 650, 1200];
+  let lastErr: unknown;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await fetch(url, {
+        ...init,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxRetries && isTransientSocketError(err)) {
+        const wait = backoffMs[attempt] ?? 1000;
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastErr;
+}
+
 function formatFetchError(err: unknown, url: string, timeoutMs: number): Error {
   if (isTimeoutError(err)) {
     return new Error(
       `Request to Plex timed out after ${Math.round(timeoutMs / 1000)}s (${url}). Verify Plex is reachable from the container (use your server's LAN IP instead of localhost) or increase PLEX_TIMEOUT_MS.`
+    );
+  }
+  if (isTransientSocketError(err)) {
+    const code = getErrorCode(err) || 'UND_ERR_SOCKET';
+    return new Error(
+      `Plex closed the connection unexpectedly (${code}) for ${url}. If this happens on every request, check Plex → Settings → Network → Secure connections (try https:// if set to Required) or reduce concurrent server load.`
     );
   }
   if (err instanceof Error) {
@@ -133,6 +190,7 @@ interface RawDirectory {
 function buildHeaders(clientId: string, token?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
+    Connection: 'close',
     'X-Plex-Product': PLEX_PRODUCT,
     'X-Plex-Version': PLEX_VERSION,
     'X-Plex-Client-Identifier': clientId,
@@ -414,10 +472,12 @@ export class PlexClient {
     const url = `${this.serverUrl}${endpoint}`;
     let res: Response;
     try {
-      res = await fetch(url, {
-        headers: buildHeaders(this.clientId, this.token),
-        signal: AbortSignal.timeout(effectiveTimeout),
-      });
+      res = await fetchWithRetry(
+        url,
+        { headers: buildHeaders(this.clientId, this.token) },
+        effectiveTimeout,
+        2
+      );
     } catch (err) {
       throw formatFetchError(err, url, effectiveTimeout);
     }
@@ -691,16 +751,19 @@ export class PlexClient {
     const url = `${this.serverUrl}${partKey}`;
     const timeoutMs = this.timeoutMs ?? 15_000;
     try {
-      const res = await fetch(url, {
-        headers: {
-          ...buildHeaders(this.clientId, this.token),
-          Range: `bytes=0-${maxBytes - 1}`,
+      const res = await fetchWithRetry(
+        url,
+        {
+          headers: {
+            ...buildHeaders(this.clientId, this.token),
+            Range: `bytes=0-${maxBytes - 1}`,
+          },
         },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
+        timeoutMs,
+        2
+      );
 
       if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
         const bodyText = stripHtml(await res.text().catch(() => ''));
         return {
           ok: false,
@@ -796,10 +859,17 @@ export class PlexClient {
     const transcodeUrl = `${this.serverUrl}/photo/:/transcode?width=${safeW}&height=${safeH}&minSize=1&upscale=1&url=${encodeURIComponent(plexPath)}`;
 
     const timeoutMs = this.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const res = await fetch(transcodeUrl, {
-      headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    let res: Response;
+    try {
+      res = await fetchWithRetry(
+        transcodeUrl,
+        { headers: buildHeaders(this.clientId, this.token) },
+        timeoutMs,
+        2
+      );
+    } catch (err) {
+      throw formatFetchError(err, transcodeUrl, timeoutMs);
+    }
 
     if (res.ok) {
       const arrayBuf = await res.arrayBuffer();
@@ -810,10 +880,18 @@ export class PlexClient {
     }
 
     // Fallback to direct path fetch if transcode endpoint is unavailable
-    const directRes = await fetch(`${this.serverUrl}${plexPath}`, {
-      headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const directUrl = `${this.serverUrl}${plexPath}`;
+    let directRes: Response;
+    try {
+      directRes = await fetchWithRetry(
+        directUrl,
+        { headers: buildHeaders(this.clientId, this.token) },
+        timeoutMs,
+        2
+      );
+    } catch (err) {
+      throw formatFetchError(err, directUrl, timeoutMs);
+    }
     if (!directRes.ok) {
       throw new Error(`Plex image fetch failed (${directRes.status})`);
     }

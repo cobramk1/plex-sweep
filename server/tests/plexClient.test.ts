@@ -6,6 +6,7 @@ import { PlexClient } from '../plexClient';
 let mockServer: Server;
 let baseUrl: string;
 let mockAllowMediaDeletion = false;
+let flakyAttempts = 0;
 
 const allMovies = [
   { ratingKey: '1', title: 'Movie One', year: 2020, Media: [{ id: '10', videoResolution: '1080', Part: [{ id: '100', file: '/m/1.mkv', size: 1000 }] }] },
@@ -39,6 +40,22 @@ function paginate<T>(items: T[], url: URL): { Metadata: T[]; size: number; total
 before(async () => {
   mockServer = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (url.pathname.startsWith('/flaky')) {
+      flakyAttempts += 1;
+      if (flakyAttempts === 1) {
+        req.socket.destroy();
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ MediaContainer: { Directory: [{ key: '1', title: 'Movies', type: 'movie' }] } }));
+      return;
+    }
+
+    if (url.pathname.startsWith('/drop')) {
+      req.socket.destroy();
+      return;
+    }
 
     if (url.pathname.startsWith('/slow')) {
       setTimeout(() => {
@@ -204,5 +221,23 @@ describe('PlexClient pagination and timeouts', () => {
         return true;
       }
     );
+  });
+
+  it('retries automatically on transient UND_ERR_SOCKET disconnects', async () => {
+    flakyAttempts = 0;
+    const client = new PlexClient(`${baseUrl}/flaky`, 'token', 'client-id');
+    const libs = await client.getLibraries();
+    assert.equal(flakyAttempts, 2);
+    assert.equal(libs.length, 1);
+    assert.equal(libs[0].title, 'Movies');
+  });
+
+  it('returns an actionable message when Plex persistently drops the socket', async () => {
+    const client = new PlexClient(`${baseUrl}/drop`, 'token', 'client-id');
+    const result = await client.testConnection();
+    assert.equal(result.ok, false);
+    assert.ok(result.error);
+    assert.match(result.error!, /closed the connection unexpectedly/i);
+    assert.match(result.error!, /Secure connections/i);
   });
 });
