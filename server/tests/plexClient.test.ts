@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import http, { type Server } from 'http';
+import { after, before, describe, it } from 'node:test';
+import { PlexClient } from '../plexClient';
+
+let mockServer: Server;
+let baseUrl: string;
+
+const allMovies = [
+  { ratingKey: '1', title: 'Movie One', year: 2020, Media: [{ id: '10', videoResolution: '1080', Part: [{ id: '100', file: '/m/1.mkv', size: 1000 }] }] },
+  { ratingKey: '2', title: 'Movie Two', year: 2021, Media: [{ id: '20', videoResolution: '4k', Part: [{ id: '200', file: '/m/2.mkv', size: 2000 }] }] },
+  { ratingKey: '3', title: 'Movie Three', year: 2022, Media: [{ id: '30', videoResolution: '720', Part: [{ id: '300', file: '/m/3.mkv', size: 500 }] }] },
+];
+
+const allShows = [
+  { ratingKey: 's1', title: 'Show Alpha', year: 2023 },
+];
+
+const allEpisodes = [
+  { ratingKey: 'e1', grandparentRatingKey: 's1', grandparentTitle: 'Show Alpha', parentIndex: 1, index: 1, title: 'Pilot', Media: [{ id: 'em1', videoResolution: '1080', Part: [{ id: 'ep1', file: '/tv/1.mkv', size: 400 }] }] },
+  { ratingKey: 'e2', grandparentRatingKey: 's1', grandparentTitle: 'Show Alpha', parentIndex: 1, index: 2, title: 'Second', Media: [{ id: 'em2', videoResolution: '1080', Part: [{ id: 'ep2', file: '/tv/2.mkv', size: 450 }] }] },
+  { ratingKey: 'e3', grandparentRatingKey: 's1', grandparentTitle: 'Show Alpha', parentIndex: 1, index: 3, title: 'Third', Media: [{ id: 'em3', videoResolution: '4k', Part: [{ id: 'ep3', file: '/tv/3.mkv', size: 900 }] }] },
+];
+
+function paginate<T>(items: T[], url: URL): { Metadata: T[]; size: number; totalSize: number } {
+  const start = Number(url.searchParams.get('X-Plex-Container-Start') || '0');
+  const requestedSize = Number(url.searchParams.get('X-Plex-Container-Size') || '500');
+  // Simulate a server that returns at most 2 items per page
+  const pageSize = Math.min(requestedSize, 2);
+  const slice = items.slice(start, start + pageSize);
+  return {
+    Metadata: slice,
+    size: slice.length,
+    totalSize: items.length,
+  };
+}
+
+before(async () => {
+  mockServer = http.createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (url.pathname.startsWith('/slow')) {
+      setTimeout(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ MediaContainer: {} }));
+      }, 600);
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+
+    if (url.pathname === '/library/sections/1/all') {
+      res.end(JSON.stringify({ MediaContainer: paginate(allMovies, url) }));
+      return;
+    }
+
+    if (url.pathname === '/library/sections/2/all') {
+      if (url.searchParams.get('type') === '4') {
+        res.end(JSON.stringify({ MediaContainer: paginate(allEpisodes, url) }));
+      } else {
+        res.end(JSON.stringify({ MediaContainer: paginate(allShows, url) }));
+      }
+      return;
+    }
+
+    if (url.pathname === '/') {
+      res.end(JSON.stringify({ MediaContainer: { friendlyName: 'MockPlex', version: '1.41' } }));
+      return;
+    }
+
+    if (url.pathname === '/library/sections') {
+      res.end(
+        JSON.stringify({
+          MediaContainer: {
+            Directory: [
+              { key: '1', title: 'Movies', type: 'movie' },
+              { key: '2', title: 'TV Shows', type: 'show' },
+            ],
+          },
+        })
+      );
+      return;
+    }
+
+    res.end(JSON.stringify({ MediaContainer: { Metadata: [], size: 0, totalSize: 0 } }));
+  });
+
+  await new Promise<void>((resolve) => {
+    mockServer.listen(0, '127.0.0.1', () => {
+      const addr = mockServer.address();
+      if (addr && typeof addr === 'object') {
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+      }
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  if (mockServer) {
+    await new Promise<void>((resolve, reject) =>
+      mockServer.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});
+
+describe('PlexClient pagination and timeouts', () => {
+  it('collects all pages for movies and TV episodes', async () => {
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    const movies = await client.getMoviesInSection({
+      key: '1',
+      title: 'Movies',
+      type: 'movie',
+      itemCount: 0,
+      totalSize: 0,
+    });
+    assert.equal(movies.length, 3);
+    assert.deepEqual(
+      movies.map((m) => m.title),
+      ['Movie One', 'Movie Two', 'Movie Three']
+    );
+
+    const { shows, episodes } = await client.getShowsAndEpisodesInSection({
+      key: '2',
+      title: 'TV Shows',
+      type: 'show',
+      itemCount: 0,
+      totalSize: 0,
+    });
+    assert.equal(shows.length, 1);
+    assert.equal(episodes.length, 3);
+    assert.equal(shows[0].totalSize, 1750);
+    assert.equal(shows[0].highestResolution, '4K');
+  });
+
+  it('returns an actionable error message when a Plex request times out', async () => {
+    const slowClient = new PlexClient(`${baseUrl}/slow`, 'token', 'client-id', 120);
+    const result = await slowClient.testConnection();
+    assert.equal(result.ok, false);
+    assert.ok(result.error, 'Should return an error message');
+    assert.match(result.error!, /timed out/i);
+    assert.match(result.error!, /LAN IP/i);
+    assert.ok(result.error!.includes(baseUrl), 'Error message should include Plex URL');
+  });
+});

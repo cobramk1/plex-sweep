@@ -12,7 +12,39 @@ import { computeQualityScore, formatResolutionLabel, resolutionRank } from './du
 
 const PLEX_PRODUCT = 'PlexSweep';
 const PLEX_VERSION = '1.0.0';
-const REQUEST_TIMEOUT_MS = 20000;
+const DEFAULT_TIMEOUT_MS = Number(process.env.PLEX_TIMEOUT_MS) || 30_000;
+const SCAN_TIMEOUT_MS = Math.max(DEFAULT_TIMEOUT_MS, 120_000);
+const TEST_TIMEOUT_MS = 15_000;
+const METADATA_PAGE_SIZE = 500;
+
+function isTimeoutError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; message?: string };
+  const msg = (e.message || '').toLowerCase();
+  return (
+    e.name === 'TimeoutError' ||
+    e.name === 'AbortError' ||
+    msg.includes('timeout') ||
+    msg.includes('aborted')
+  );
+}
+
+function formatFetchError(err: unknown, url: string, timeoutMs: number): Error {
+  if (isTimeoutError(err)) {
+    return new Error(
+      `Request to Plex timed out after ${Math.round(timeoutMs / 1000)}s (${url}). Verify Plex is reachable from the container (use your server's LAN IP instead of localhost) or increase PLEX_TIMEOUT_MS.`
+    );
+  }
+  if (err instanceof Error) {
+    const cause = (err as Error & { cause?: { code?: string; message?: string } }).cause;
+    const detail = cause?.code || cause?.message;
+    if (detail) {
+      return new Error(`Could not reach Plex (${url}): ${detail}`);
+    }
+    return err;
+  }
+  return new Error(`Could not reach Plex (${url}).`);
+}
 
 interface PlexMediaContainer<T> {
   MediaContainer?: T;
@@ -227,11 +259,17 @@ export async function createOAuthPin(clientId: string): Promise<{
   code: string;
   authUrl: string;
 }> {
-  const res = await fetch('https://plex.tv/api/v2/pins?strong=true', {
-    method: 'POST',
-    headers: buildHeaders(clientId),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const url = 'https://plex.tv/api/v2/pins?strong=true';
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: buildHeaders(clientId),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw formatFetchError(err, url, DEFAULT_TIMEOUT_MS);
+  }
 
   if (!res.ok) {
     throw new Error(`Plex OAuth PIN request failed (${res.status})`);
@@ -259,10 +297,16 @@ export async function checkOAuthPin(
   authToken?: string;
   servers: PlexServerResource[];
 }> {
-  const res = await fetch(`https://plex.tv/api/v2/pins/${encodeURIComponent(String(pinId))}`, {
-    headers: buildHeaders(clientId),
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
+  const url = `https://plex.tv/api/v2/pins/${encodeURIComponent(String(pinId))}`;
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers: buildHeaders(clientId),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    throw formatFetchError(err, url, DEFAULT_TIMEOUT_MS);
+  }
 
   if (!res.ok) {
     throw new Error(`Failed to check Plex OAuth PIN (${res.status})`);
@@ -285,7 +329,7 @@ async function fetchPlexResources(clientId: string, token: string): Promise<Plex
   try {
     const res = await fetch('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1', {
       headers: buildHeaders(clientId, token),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
     });
     if (!res.ok) return [];
     const data = (await res.json()) as Array<{
@@ -304,12 +348,21 @@ async function fetchPlexResources(clientId: string, token: string): Promise<Plex
         clientIdentifier: r.clientIdentifier || '',
         productVersion: r.productVersion || '',
         owned: Boolean(r.owned),
-        connections: (r.connections || []).map((c) => ({
-          uri: c.uri.replace(/\/+$/, ''),
-          local: Boolean(c.local),
-          relay: Boolean(c.relay),
-          protocol: c.protocol || 'http',
-        })),
+        connections: (r.connections || [])
+          .map((c) => ({
+            uri: c.uri.replace(/\/+$/, ''),
+            local: Boolean(c.local),
+            relay: Boolean(c.relay),
+            protocol: c.protocol || 'http',
+          }))
+          .sort((a, b) => {
+            const rank = (c: { local: boolean; relay: boolean; protocol: string }) => {
+              if (!c.relay && c.local) return c.protocol === 'http' ? 0 : 1;
+              if (!c.relay) return c.protocol === 'https' ? 2 : 3;
+              return 4;
+            };
+            return rank(a) - rank(b);
+          }),
       }));
   } catch {
     return [];
@@ -320,19 +373,27 @@ export class PlexClient {
   private readonly serverUrl: string;
   private readonly token: string;
   private readonly clientId: string;
+  private readonly timeoutMs?: number;
 
-  constructor(serverUrl: string, token: string, clientId: string) {
+  constructor(serverUrl: string, token: string, clientId: string, timeoutMs?: number) {
     this.serverUrl = serverUrl.replace(/\/+$/, '');
     this.token = token;
     this.clientId = clientId;
+    this.timeoutMs = timeoutMs;
   }
 
-  private async requestJson<T>(endpoint: string): Promise<T> {
+  private async requestJson<T>(endpoint: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    const effectiveTimeout = this.timeoutMs ?? timeoutMs;
     const url = `${this.serverUrl}${endpoint}`;
-    const res = await fetch(url, {
-      headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        headers: buildHeaders(this.clientId, this.token),
+        signal: AbortSignal.timeout(effectiveTimeout),
+      });
+    } catch (err) {
+      throw formatFetchError(err, url, effectiveTimeout);
+    }
 
     if (res.status === 401) {
       throw new Error('Unauthorized (401): Invalid or expired Plex token.');
@@ -343,6 +404,44 @@ export class PlexClient {
     return (await res.json()) as T;
   }
 
+  private async fetchPaginatedMetadata(
+    endpoint: string,
+    pageSize = METADATA_PAGE_SIZE
+  ): Promise<RawMetadata[]> {
+    const collected: RawMetadata[] = [];
+    const sep = endpoint.includes('?') ? '&' : '?';
+    let start = 0;
+
+    while (true) {
+      const pagedEndpoint = `${endpoint}${sep}X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`;
+      const data = await this.requestJson<
+        PlexMediaContainer<{
+          Metadata?: RawMetadata[];
+          totalSize?: number;
+          size?: number;
+        }>
+      >(pagedEndpoint, SCAN_TIMEOUT_MS);
+
+      const container = data.MediaContainer;
+      const items = Array.isArray(container?.Metadata) ? container.Metadata : [];
+      if (items.length === 0) break;
+
+      collected.push(...items);
+
+      const totalSize =
+        container?.totalSize !== undefined ? Number(container.totalSize) : undefined;
+      const pageReturned =
+        container?.size !== undefined ? Number(container.size) : items.length;
+
+      if (pageReturned === 0) break;
+      start += items.length;
+      if (totalSize !== undefined && collected.length >= totalSize) break;
+      if (totalSize === undefined && items.length < pageSize) break;
+    }
+
+    return collected;
+  }
+
   async testConnection(): Promise<PlexTestResult> {
     try {
       const info = await this.requestJson<
@@ -351,7 +450,7 @@ export class PlexClient {
           version?: string;
           machineIdentifier?: string;
         }>
-      >('/');
+      >('/', TEST_TIMEOUT_MS);
 
       const libraries = await this.getLibraries();
 
@@ -376,7 +475,8 @@ export class PlexClient {
 
   async getLibraries(): Promise<LibrarySection[]> {
     const data = await this.requestJson<PlexMediaContainer<{ Directory?: RawDirectory[] }>>(
-      '/library/sections'
+      '/library/sections',
+      TEST_TIMEOUT_MS
     );
     const dirs = data.MediaContainer?.Directory || [];
     return dirs
@@ -391,10 +491,9 @@ export class PlexClient {
   }
 
   async getMoviesInSection(section: LibrarySection): Promise<MediaItem[]> {
-    const data = await this.requestJson<PlexMediaContainer<{ Metadata?: RawMetadata[] }>>(
+    const items = await this.fetchPaginatedMetadata(
       `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`
     );
-    const items = data.MediaContainer?.Metadata || [];
     return items.map((raw) => mapRawToMediaItem(raw, section, 'movie'));
   }
 
@@ -402,21 +501,18 @@ export class PlexClient {
     shows: MediaItem[];
     episodes: EpisodeItem[];
   }> {
-    const [showData, epData] = await Promise.all([
-      this.requestJson<PlexMediaContainer<{ Metadata?: RawMetadata[] }>>(
-        `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`
-      ),
-      this.requestJson<PlexMediaContainer<{ Metadata?: RawMetadata[] }>>(
-        `/library/sections/${encodeURIComponent(section.key)}/all?type=4`
-      ),
-    ]);
-
-    const shows = (showData.MediaContainer?.Metadata || []).map((raw) =>
-      mapRawToMediaItem(raw, section, 'show')
+    // Fetch shows first, then episodes sequentially to avoid overloading Plex SQLite
+    const rawShows = await this.fetchPaginatedMetadata(
+      `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`
     );
+    const rawEpisodes = await this.fetchPaginatedMetadata(
+      `/library/sections/${encodeURIComponent(section.key)}/all?type=4`
+    );
+
+    const shows = rawShows.map((raw) => mapRawToMediaItem(raw, section, 'show'));
     const showByKey = new Map(shows.map((s) => [s.ratingKey, s]));
 
-    const episodes = (epData.MediaContainer?.Metadata || []).map((raw) => {
+    const episodes = rawEpisodes.map((raw) => {
       const ep = mapRawToEpisode(raw, section);
       const parentShow = showByKey.get(ep.showRatingKey);
       if (parentShow) {
@@ -451,10 +547,10 @@ export class PlexClient {
   }
 
   async getShowSeasons(show: MediaItem): Promise<SeasonGroup[]> {
-    const data = await this.requestJson<PlexMediaContainer<{ Metadata?: RawMetadata[] }>>(
+    const rawEpisodes = await this.fetchPaginatedMetadata(
       `/library/metadata/${encodeURIComponent(show.ratingKey)}/allLeaves`
     );
-    const episodes = (data.MediaContainer?.Metadata || []).map((raw) =>
+    const episodes = rawEpisodes.map((raw) =>
       mapRawToEpisode(raw, { key: show.libraryKey, title: show.libraryTitle })
     );
 
@@ -493,11 +589,17 @@ export class PlexClient {
   }
 
   private async performDelete(url: string): Promise<void> {
-    const res = await fetch(url, {
-      method: 'DELETE',
-      headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const timeoutMs = this.timeoutMs ?? SCAN_TIMEOUT_MS;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method: 'DELETE',
+        headers: buildHeaders(this.clientId, this.token),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (err) {
+      throw formatFetchError(err, url, timeoutMs);
+    }
 
     if (res.status === 403) {
       throw new Error(
@@ -529,9 +631,10 @@ export class PlexClient {
     const safeH = Math.min(Math.max(Math.round(height) || 600, 64), 1200);
     const transcodeUrl = `${this.serverUrl}/photo/:/transcode?width=${safeW}&height=${safeH}&minSize=1&upscale=1&url=${encodeURIComponent(plexPath)}`;
 
+    const timeoutMs = this.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const res = await fetch(transcodeUrl, {
       headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
 
     if (res.ok) {
@@ -545,7 +648,7 @@ export class PlexClient {
     // Fallback to direct path fetch if transcode endpoint is unavailable
     const directRes = await fetch(`${this.serverUrl}${plexPath}`, {
       headers: buildHeaders(this.clientId, this.token),
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (!directRes.ok) {
       throw new Error(`Plex image fetch failed (${directRes.status})`);

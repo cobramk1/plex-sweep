@@ -16,7 +16,7 @@ interface OnboardingProps {
 }
 
 export function Onboarding({ onConfigured }: OnboardingProps) {
-  const [plexUrl, setPlexUrl] = useState('http://localhost:32400');
+  const [plexUrl, setPlexUrl] = useState('');
   const [plexToken, setPlexToken] = useState('');
   const [testing, setTesting] = useState(false);
   const [savingDemo, setSavingDemo] = useState(false);
@@ -169,16 +169,18 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     {server.name}
                   </div>
-                  {server.connections.slice(0, 3).map((conn) => (
-                    <button
-                      key={conn.uri}
-                      disabled={testing}
-                      onClick={() => handleSelectServer(server, conn.uri)}
-                      className="block w-full truncate rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-left text-[11px] font-mono text-slate-200 hover:border-indigo-500 hover:bg-slate-700"
-                    >
-                      {conn.uri} {conn.local ? '(local)' : conn.relay ? '(relay)' : ''}
-                    </button>
-                  ))}
+                  <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
+                    {server.connections.map((conn) => (
+                      <button
+                        key={conn.uri}
+                        disabled={testing}
+                        onClick={() => handleSelectServer(server, conn.uri)}
+                        className="block w-full truncate rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-left text-[11px] font-mono text-slate-200 hover:border-indigo-500 hover:bg-slate-700"
+                      >
+                        {conn.uri} {conn.local ? '(local)' : conn.relay ? '(relay)' : ''}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               ))}
             </div>
@@ -223,6 +225,9 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
                   required
                   className="w-full rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
                 />
+                <p className="mt-1 text-[11px] text-slate-400">
+                  In Docker, use your server&apos;s LAN IP (not localhost).
+                </p>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-medium text-slate-300">X-Plex-Token</label>

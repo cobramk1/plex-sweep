@@ -225,6 +225,9 @@ export function Settings({ settings, libraries, onSettingsUpdated, onResetDemo }
               placeholder="http://192.168.1.10:32400"
               className="w-full rounded-xl border border-slate-700 bg-slate-900/90 px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
             />
+            <p className="mt-1 text-[11px] text-slate-400">
+              In Docker, use your server&apos;s LAN IP rather than localhost.
+            </p>
           </div>
 
           <div className="sm:col-span-2">

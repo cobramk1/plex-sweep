@@ -41,8 +41,9 @@ interface LibrarySnapshot {
   settingsSignature: string;
 }
 
-const SNAPSHOT_TTL_MS = 60_000;
+const SNAPSHOT_TTL_MS = 5 * 60_000;
 let cachedSnapshot: LibrarySnapshot | null = null;
+let inFlightSnapshot: { sig: string; promise: Promise<LibrarySnapshot> } | null = null;
 
 function settingsSignature(s: AppSettingsStored): string {
   return JSON.stringify({
@@ -56,6 +57,7 @@ function settingsSignature(s: AppSettingsStored): string {
 
 export function invalidateCache(): void {
   cachedSnapshot = null;
+  inFlightSnapshot = null;
 }
 
 export function isConfigured(settings: AppSettingsStored = loadSettings()): boolean {
@@ -75,6 +77,23 @@ export async function getSnapshot(forceRefresh = false): Promise<LibrarySnapshot
     return cachedSnapshot;
   }
 
+  if (!forceRefresh && inFlightSnapshot && inFlightSnapshot.sig === sig) {
+    return inFlightSnapshot.promise;
+  }
+
+  const promise = buildSnapshot(settings, sig).finally(() => {
+    if (inFlightSnapshot && inFlightSnapshot.promise === promise) {
+      inFlightSnapshot = null;
+    }
+  });
+  inFlightSnapshot = { sig, promise };
+  return promise;
+}
+
+async function buildSnapshot(
+  settings: AppSettingsStored,
+  sig: string
+): Promise<LibrarySnapshot> {
   let libraries: LibrarySection[] = [];
   let movies: MediaItem[] = [];
   let shows: MediaItem[] = [];
@@ -106,24 +125,19 @@ export async function getSnapshot(forceRefresh = false): Promise<LibrarySnapshot
     const enabled = settings.enabledLibraryKeys;
     libraries = allLibs.filter((lib) => enabled.length === 0 || enabled.includes(lib.key));
 
-    const results = await Promise.all(
-      libraries.map(async (section) => {
-        if (section.type === 'movie') {
-          const items = await client.getMoviesInSection(section);
-          return { section, movies: items, shows: [] as MediaItem[], episodes: [] as EpisodeItem[] };
-        }
+    // Scan libraries sequentially to avoid overwhelming Plex's SQLite database
+    for (const section of libraries) {
+      if (section.type === 'movie') {
+        const items = await client.getMoviesInSection(section);
+        movies.push(...items);
+      } else {
         const { shows: sectionShows, episodes } = await client.getShowsAndEpisodesInSection(section);
-        return { section, movies: [] as MediaItem[], shows: sectionShows, episodes };
-      })
-    );
-
-    for (const r of results) {
-      movies.push(...r.movies);
-      shows.push(...r.shows);
-      for (const ep of r.episodes) {
-        const list = episodesByShowKey.get(ep.showRatingKey) || [];
-        list.push(ep);
-        episodesByShowKey.set(ep.showRatingKey, list);
+        shows.push(...sectionShows);
+        for (const ep of episodes) {
+          const list = episodesByShowKey.get(ep.showRatingKey) || [];
+          list.push(ep);
+          episodesByShowKey.set(ep.showRatingKey, list);
+        }
       }
     }
   }
