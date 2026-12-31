@@ -7,13 +7,21 @@ services:
       - "5056:5056"
     volumes:
       - plexsweep_config:/app/config
-      # Optional: mount your media drives read-only at the SAME path Plex sees
-      # to show real free/total disk capacity in the Dashboard's Drive Breakdown:
-      # - /mnt/disk1:/mnt/disk1:ro
-      # - /mnt/disk2:/mnt/disk2:ro
+      # Optional: uncomment ONE read-only parent mount to auto-detect total disk
+      # size, free space, and % left for ALL current and future drives:
+      # OpenMediaVault / Debian / Ubuntu:
+      # - /srv:/srv:ro
+      # Unraid:
+      # - /mnt:/mnt:ro
+      # Synology / QNAP:
+      # - /volume1:/volume1:ro
+      # Universal Linux auto-detect (works for /srv, /mnt, /media, /volume1, etc.):
+      # - /:/host:ro
     environment:
       - TZ=UTC
       - PORT=5056
+      # Optional: set when mounting host root as /:/host:ro (also auto-checked at /host)
+      # - HOST_FS_PREFIX=/host
       # Optional: pre-configure on first start (saved to /app/config/settings.json)
       # - PLEX_URL=http://192.168.1.10:32400
       # - PLEX_TOKEN=your-plex-token

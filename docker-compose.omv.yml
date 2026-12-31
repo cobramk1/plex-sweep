@@ -1,0 +1,16 @@
+services:
+  plexsweep:
+    image: ghcr.io/cobramk1/plex-sweep:latest
+    container_name: plexsweep
+    ports:
+      - "5056:5056"
+    volumes:
+      - plexsweep_config:/app/config
+      - /srv:/srv:ro
+    environment:
+      - TZ=UTC
+      - PORT=5056
+    restart: unless-stopped
+
+volumes:
+  plexsweep_config:

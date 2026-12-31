@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { describe, it } from 'node:test';
 import type { DuplicateGroup, EpisodeItem, MediaItem } from '../../shared/types';
-import { computeDriveBreakdown, extractDriveRoot, formatShareLabel } from '../storageEngine';
+import {
+  computeDriveBreakdown,
+  extractDriveRoot,
+  formatShareLabel,
+  probeDiskSpace,
+} from '../storageEngine';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -195,5 +203,19 @@ describe('storageEngine', () => {
     );
     assert.equal(formatShareLabel('/srv/dev-disk-by-label-MediaVault'), 'Mediavault');
     assert.equal(formatShareLabel('/srv/dev-disk-by-label-media_vault'), 'Media Vault');
+  });
+
+  it('probes disk capacity through HOST_FS_PREFIX fallback when direct path is absent', () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'plexsweep-hostfs-'));
+    const mountedDir = path.join(tmpRoot, 'srv', 'dev-disk-by-uuid-TEST1234');
+    try {
+      fs.mkdirSync(mountedDir, { recursive: true });
+      const stats = probeDiskSpace('/srv/dev-disk-by-uuid-TEST1234', tmpRoot);
+      assert.ok(stats, 'Expected probeDiskSpace to resolve via hostFsPrefix');
+      assert.ok(stats.total > 0, 'Expected total disk bytes > 0');
+      assert.ok(stats.free >= 0, 'Expected free disk bytes >= 0');
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

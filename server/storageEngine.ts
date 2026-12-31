@@ -1,4 +1,5 @@
 import fs from 'fs';
+import path from 'path';
 import type {
   DriveStorageBreakdown,
   DuplicateGroup,
@@ -136,24 +137,41 @@ export function formatShareLabel(driveRoot: string, libraries?: string[]): strin
 }
 
 export function probeDiskSpace(
-  driveRoot: string
+  driveRoot: string,
+  hostFsPrefix?: string
 ): { total: number; used: number; free: number } | null {
   if (!driveRoot || driveRoot === 'Unknown') return null;
   if (!driveRoot.startsWith('/') && !/^[A-Za-z]:\\/.test(driveRoot)) return null;
 
-  try {
-    if (!fs.existsSync(driveRoot)) return null;
-    const stat = fs.statfsSync(driveRoot);
-    const bsize = Number(stat.bsize);
-    const total = Number(stat.blocks) * bsize;
-    const free = Number(stat.bavail) * bsize;
-    const bfreeBytes = Number(stat.bfree) * bsize;
-    if (!Number.isFinite(total) || total <= 0) return null;
-    const used = Math.max(0, total - bfreeBytes);
-    return { total, used, free };
-  } catch {
-    return null;
+  const prefix = (hostFsPrefix ?? process.env.HOST_FS_PREFIX ?? '').trim().replace(/\/+$/, '');
+  const candidates: string[] = [driveRoot];
+
+  if (driveRoot.startsWith('/')) {
+    if (prefix) {
+      candidates.push(path.posix.join(prefix, driveRoot));
+    }
+    if (prefix !== '/host') {
+      candidates.push(path.posix.join('/host', driveRoot));
+    }
   }
+
+  for (const candidate of candidates) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const stat = fs.statfsSync(candidate);
+      const bsize = Number(stat.bsize);
+      const total = Number(stat.blocks) * bsize;
+      const free = Number(stat.bavail) * bsize;
+      const bfreeBytes = Number(stat.bfree) * bsize;
+      if (!Number.isFinite(total) || total <= 0) continue;
+      const used = Math.max(0, total - bfreeBytes);
+      return { total, used, free };
+    } catch {
+      continue;
+    }
+  }
+
+  return null;
 }
 
 interface DriveAccumulator {
@@ -238,6 +256,7 @@ export function computeDriveBreakdown(
     demoMode?: boolean;
     extraDrivePaths?: string[];
     driveLabels?: Record<string, string>;
+    hostFsPrefix?: string;
   }
 ): DriveStorageBreakdown[] {
   const driveMap = new Map<string, DriveAccumulator>();
@@ -340,7 +359,7 @@ export function computeDriveBreakdown(
         item.diskFreeBytes = sim.free;
         item.diskStatsSource = 'demo';
       } else if (probeHostFs) {
-        const real = probeDiskSpace(acc.driveRoot);
+        const real = probeDiskSpace(acc.driveRoot, options?.hostFsPrefix);
         if (real) {
           item.diskTotalBytes = real.total;
           item.diskUsedBytes = real.used;

@@ -54,6 +54,21 @@ volumes:
 3. If the repository is **private**, either make the GHCR package public under GitHub **Packages → Package settings**, or add `ghcr.io` credentials under Portainer **Registries** using a GitHub Personal Access Token with `read:packages`.
 4. Click **Deploy the stack**, then open `http://<your-server-ip>:5056`.
 
+## Drive Capacity & `% Free` Space (Optional Read-Only Mounts)
+
+Plex's API only reports media file sizes — it does not expose hard drive total size or free space. Mounting a single **read-only (`:ro`) parent folder** automatically detects **all current and future drives** with zero per-drive setup.
+
+In **Portainer → Stacks → Repository**, set **Compose path** to the file matching your server:
+
+| Platform | Compose path | Read-only mount |
+| --- | --- | --- |
+| **OpenMediaVault / Debian / Ubuntu** | `docker-compose.omv.yml` | `/srv:/srv:ro` |
+| **Unraid** | `docker-compose.unraid.yml` | `/mnt:/mnt:ro` |
+| **Synology / QNAP** | `docker-compose.synology.yml` | `/volume1:/volume1:ro` |
+| **Universal Linux (any path)** | `docker-compose.linux-auto.yml` | `/:/host:ro` + `HOST_FS_PREFIX=/host` |
+
+> The default `docker-compose.yml` intentionally omits host mounts so it stays safe on macOS/Windows Docker Desktop.
+
 ## Quick Start (Docker Compose)
 
 ```bash
@@ -88,6 +103,9 @@ Without this setting, Plex returns `403 Forbidden` on delete requests (which Ple
 | `TZ` | `UTC` | Container timezone |
 | `PLEX_URL` | — | Optional initial Plex server URL (used on first boot only) |
 | `PLEX_TOKEN` | — | Optional initial `X-Plex-Token` (used on first boot only) |
+| `PLEX_TIMEOUT_MS` | `30000` | Optional Plex request timeout in milliseconds (scan requests scale up to `120000`) |
+| `HOST_FS_PREFIX` | — | Optional host root mount prefix for auto-probing drive capacity (e.g. `/host` with `- /:/host:ro`; `/host` is also auto-checked) |
+| `DRIVE_LABELS` | — | Optional comma-separated custom drive labels (`path=Label,path2=Label2`) |
 | `DEMO_MODE` | `false` | Optional `true` to start in Demo Mode on first boot |
 
 ## Local Development
