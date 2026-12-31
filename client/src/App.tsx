@@ -160,6 +160,18 @@ function PlexSweepShell() {
           stats={stats}
           onNavigate={setActiveTab}
           onOpenDetail={setDetailRatingKey}
+          onSaveDriveLabel={async (driveRoot, label) => {
+            const nextLabels = { ...(settings.driveLabels || {}) };
+            const trimmed = label.trim();
+            if (trimmed) {
+              nextLabels[driveRoot] = trimmed;
+            } else {
+              delete nextLabels[driveRoot];
+            }
+            const updated = await api.updateSettings({ driveLabels: nextLabels });
+            setSettings(updated);
+            await loadOverview();
+          }}
         />
       )}
 

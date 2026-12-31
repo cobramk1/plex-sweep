@@ -65,6 +65,7 @@ function settingsSignature(s: AppSettingsStored): string {
     hasToken: Boolean(s.plexToken),
     tokenTail: s.plexToken.slice(-4),
     enabledLibraryKeys: [...s.enabledLibraryKeys].sort(),
+    driveLabels: s.driveLabels,
   });
 }
 
@@ -224,6 +225,7 @@ async function buildSnapshot(
   const drives = computeDriveBreakdown(movies, episodesByShowKey, allDuplicates, {
     probeHostFs: !settings.demoMode,
     demoMode: settings.demoMode,
+    driveLabels: settings.driveLabels,
   });
 
   const snapshot: LibrarySnapshot = {

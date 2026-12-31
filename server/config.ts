@@ -16,9 +16,36 @@ export interface AppSettingsStored {
   serverVersion: string;
   machineIdentifier: string;
   enabledLibraryKeys: string[];
+  driveLabels: Record<string, string>;
   dryRun: boolean;
   demoMode: boolean;
   clientId: string;
+}
+
+function parseDriveLabelsEnv(raw?: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const pair of raw.split(',')) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    const val = pair.slice(idx + 1).trim();
+    if (key && val) out[key] = val;
+  }
+  return out;
+}
+
+function sanitizeDriveLabels(input: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!input || typeof input !== 'object') return out;
+  for (const [key, val] of Object.entries(input as Record<string, unknown>)) {
+    const cleanKey = key.trim();
+    const cleanVal = typeof val === 'string' ? val.trim() : '';
+    if (cleanKey && cleanVal) {
+      out[cleanKey] = cleanVal;
+    }
+  }
+  return out;
 }
 
 const MAX_AUDIT_ENTRIES = 500;
@@ -93,6 +120,7 @@ function defaultSettings(): AppSettingsStored {
     serverVersion: envDemo ? '1.41.5-demo' : '',
     machineIdentifier: envDemo ? 'demo-plexsweep-server' : '',
     enabledLibraryKeys: [],
+    driveLabels: parseDriveLabelsEnv(process.env.DRIVE_LABELS),
     dryRun: false,
     demoMode: envDemo,
     clientId: crypto.randomUUID(),
@@ -118,6 +146,7 @@ export function loadSettings(): AppSettingsStored {
         enabledLibraryKeys: Array.isArray(parsed.enabledLibraryKeys)
           ? parsed.enabledLibraryKeys.filter((k): k is string => typeof k === 'string')
           : [],
+        driveLabels: sanitizeDriveLabels(parsed.driveLabels),
         dryRun: Boolean(parsed.dryRun),
         demoMode: Boolean(parsed.demoMode),
         clientId,
@@ -161,6 +190,9 @@ export function updateSettings(patch: AppSettingsUpdate): AppSettingsStored {
   if (Array.isArray(patch.enabledLibraryKeys)) {
     next.enabledLibraryKeys = patch.enabledLibraryKeys.filter((k) => typeof k === 'string');
   }
+  if (patch.driveLabels && typeof patch.driveLabels === 'object') {
+    next.driveLabels = sanitizeDriveLabels(patch.driveLabels);
+  }
   if (patch.dryRun !== undefined) {
     next.dryRun = Boolean(patch.dryRun);
   }
@@ -194,6 +226,7 @@ export function getPublicSettings(settings: AppSettingsStored = loadSettings()):
     serverVersion: settings.demoMode ? '1.41.5-demo' : settings.serverVersion,
     machineIdentifier: settings.demoMode ? 'demo-plexsweep-server' : settings.machineIdentifier,
     enabledLibraryKeys: settings.enabledLibraryKeys,
+    driveLabels: settings.driveLabels,
     dryRun: settings.dryRun,
     demoMode: settings.demoMode,
     clientId: settings.clientId,

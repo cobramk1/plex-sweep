@@ -212,6 +212,7 @@ export interface AppSettingsPublic {
   serverVersion: string;
   machineIdentifier: string;
   enabledLibraryKeys: string[];
+  driveLabels: Record<string, string>;
   dryRun: boolean;
   demoMode: boolean;
   clientId: string;
@@ -225,6 +226,7 @@ export interface AppSettingsUpdate {
   serverVersion?: string;
   machineIdentifier?: string;
   enabledLibraryKeys?: string[];
+  driveLabels?: Record<string, string>;
   dryRun?: boolean;
   demoMode?: boolean;
 }
@@ -257,6 +259,7 @@ export interface PlexTestResult {
 export interface DriveStorageBreakdown {
   driveRoot: string;
   label: string;
+  customLabel?: string;
   plexBytes: number;
   movieBytes: number;
   showBytes: number;

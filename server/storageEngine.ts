@@ -79,12 +79,44 @@ export function extractDriveRoot(rawPath: string): string {
   return 'Unknown';
 }
 
-function makeDriveLabel(driveRoot: string): string {
+const ACRONYMS = new Set(['4k', 'tv', 'nas', 'uhd', 'hd', 'hdr', 'ssd', 'hdd', 'usb', 'dvd', 'san']);
+
+function looksLikeUuid(name: string): boolean {
+  return (
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(name) ||
+    /^[0-9a-f]{16,}$/i.test(name)
+  );
+}
+
+export function formatShareLabel(driveRoot: string, libraries?: string[]): string {
   if (driveRoot === 'Unknown' || driveRoot === '/') return driveRoot;
   if (/^[A-Z]:\\$/.test(driveRoot)) return `Drive ${driveRoot.slice(0, 1)}`;
   const cleaned = driveRoot.replace(/[\\/]+$/, '');
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || driveRoot;
+  const rawName = parts[parts.length - 1] || driveRoot;
+
+  if (looksLikeUuid(rawName) && libraries && libraries.length > 0) {
+    return libraries.join(' & ');
+  }
+
+  // Replace underscores/hyphens with spaces and separate trailing digits (e.g. disk1 -> disk 1)
+  const spaced = rawName
+    .replace(/[-_]+/g, ' ')
+    .replace(/([A-Za-z])(\d+)/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!spaced) return rawName;
+
+  return spaced
+    .split(' ')
+    .map((word) => {
+      const lower = word.toLowerCase();
+      if (ACRONYMS.has(lower)) return lower.toUpperCase();
+      if (/^\d+$/.test(word)) return word;
+      return word.charAt(0).toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
 }
 
 export function probeDiskSpace(
@@ -127,7 +159,7 @@ function getOrCreateDrive(map: Map<string, DriveAccumulator>, driveRoot: string)
   if (existing) return existing;
   const created: DriveAccumulator = {
     driveRoot,
-    label: makeDriveLabel(driveRoot),
+    label: formatShareLabel(driveRoot),
     plexBytes: 0,
     movieBytes: 0,
     showBytes: 0,
@@ -189,6 +221,7 @@ export function computeDriveBreakdown(
     probeHostFs?: boolean;
     demoMode?: boolean;
     extraDrivePaths?: string[];
+    driveLabels?: Record<string, string>;
   }
 ): DriveStorageBreakdown[] {
   const driveMap = new Map<string, DriveAccumulator>();
@@ -267,9 +300,12 @@ export function computeDriveBreakdown(
 
   return Array.from(driveMap.values())
     .map((acc): DriveStorageBreakdown => {
+      const libraries = Array.from(acc.libraries).sort((a, b) => a.localeCompare(b));
+      const customLabel = options?.driveLabels?.[acc.driveRoot]?.trim() || undefined;
       const item: DriveStorageBreakdown = {
         driveRoot: acc.driveRoot,
-        label: acc.label,
+        label: customLabel || formatShareLabel(acc.driveRoot, libraries),
+        customLabel,
         plexBytes: acc.plexBytes,
         movieBytes: acc.movieBytes,
         showBytes: acc.showBytes,
@@ -278,7 +314,7 @@ export function computeDriveBreakdown(
         movieFileCount: acc.movieFileCount,
         episodeFileCount: acc.episodeFileCount,
         duplicateFileCount: acc.duplicateFileCount,
-        libraries: Array.from(acc.libraries).sort((a, b) => a.localeCompare(b)),
+        libraries,
       };
 
       if (demoMode && acc.driveRoot !== 'Unknown') {

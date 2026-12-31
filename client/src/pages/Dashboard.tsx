@@ -1,13 +1,17 @@
+import { useState } from 'react';
 import {
   ArrowRight,
+  Check,
   Copy,
   Film,
   HardDrive,
   History,
+  Pencil,
   Sparkles,
   Trash2,
   Tv,
   VideoOff,
+  X,
 } from 'lucide-react';
 import type { DashboardStats, DeleteTarget } from '@shared/types';
 import type { NavTab } from '../components/Layout';
@@ -23,10 +27,24 @@ interface DashboardProps {
   stats: DashboardStats;
   onNavigate: (tab: NavTab) => void;
   onOpenDetail: (ratingKey: string) => void;
+  onSaveDriveLabel: (driveRoot: string, label: string) => Promise<void>;
 }
 
-export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
+export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }: DashboardProps) {
   const { isSelected, toggle } = useSelection();
+  const [editingDrive, setEditingDrive] = useState<string | null>(null);
+  const [draftLabel, setDraftLabel] = useState('');
+  const [savingLabel, setSavingLabel] = useState(false);
+
+  const commitDriveLabel = async (driveRoot: string) => {
+    setSavingLabel(true);
+    try {
+      await onSaveDriveLabel(driveRoot, draftLabel);
+      setEditingDrive(null);
+    } finally {
+      setSavingLabel(false);
+    }
+  };
 
   const statCards = [
     {
@@ -208,10 +226,59 @@ export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
                       <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-400/25 bg-indigo-500/15 text-indigo-300">
                         <HardDrive className="h-4 w-4" />
                       </div>
-                      <div className="min-w-0">
-                        <div className="truncate text-sm font-bold text-white" title={drive.driveRoot}>
-                          {drive.label}
-                        </div>
+                      <div className="min-w-0 flex-1">
+                        {editingDrive === drive.driveRoot ? (
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="text"
+                              autoFocus
+                              value={draftLabel}
+                              onChange={(e) => setDraftLabel(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void commitDriveLabel(drive.driveRoot);
+                                if (e.key === 'Escape') setEditingDrive(null);
+                              }}
+                              placeholder="Leave blank for auto label"
+                              disabled={savingLabel}
+                              className="w-full min-w-0 rounded-lg border border-indigo-500/70 bg-slate-950 px-2 py-1 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingLabel}
+                              onClick={() => void commitDriveLabel(drive.driveRoot)}
+                              className="rounded-lg bg-indigo-600 p-1 text-white hover:bg-indigo-500 disabled:opacity-50"
+                              title="Save label"
+                            >
+                              <Check className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingDrive(null)}
+                              className="rounded-lg bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
+                              title="Cancel"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 group/label">
+                            <div className="truncate text-sm font-bold text-white" title={drive.driveRoot}>
+                              {drive.label}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDrive(drive.driveRoot);
+                                setDraftLabel(drive.customLabel ?? drive.label);
+                              }}
+                              className="shrink-0 rounded p-0.5 text-slate-500 opacity-70 transition hover:bg-slate-800 hover:text-indigo-300 group-hover/label:opacity-100"
+                              title="Rename drive label"
+                              aria-label={`Rename ${drive.label}`}
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                         <div className="truncate font-mono text-[10px] text-slate-500" title={drive.driveRoot}>
                           {drive.driveRoot}
                         </div>

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { DuplicateGroup, EpisodeItem, MediaItem } from '../../shared/types';
-import { computeDriveBreakdown, extractDriveRoot } from '../storageEngine';
+import { computeDriveBreakdown, extractDriveRoot, formatShareLabel } from '../storageEngine';
 
 const GB = 1024 * 1024 * 1024;
 
@@ -148,7 +148,7 @@ describe('storageEngine', () => {
 
     assert.equal(drives.length, 2);
     assert.equal(drives[0].driveRoot, '/mnt/user/4K_Movies');
-    assert.equal(drives[0].label, '4K_Movies');
+    assert.equal(drives[0].label, '4K Movies');
     assert.equal(drives[0].plexBytes, 58 * GB);
     assert.equal(drives[0].movieBytes, 58 * GB);
     assert.equal(drives[0].reclaimableBytes, 0);
@@ -160,5 +160,26 @@ describe('storageEngine', () => {
     assert.equal(drives[1].showBytes, 10 * GB);
     assert.equal(drives[1].reclaimableBytes, 12 * GB);
     assert.equal(drives[1].duplicateFileCount, 1);
+
+    // Custom label override
+    const labeled = computeDriveBreakdown(movies, eps, duplicates, {
+      probeHostFs: false,
+      demoMode: false,
+      driveLabels: { '/mnt/user/4K_Movies': 'Main 4K Array' },
+    });
+    assert.equal(labeled[0].label, 'Main 4K Array');
+    assert.equal(labeled[0].customLabel, 'Main 4K Array');
+  });
+
+  it('formats human-readable drive labels and falls back to library name for UUID mounts', () => {
+    assert.equal(formatShareLabel('/media/4k-movies'), '4K Movies');
+    assert.equal(formatShareLabel('/mnt/user/tv_shows'), 'TV Shows');
+    assert.equal(formatShareLabel('/mnt/remotes/NAS_TV'), 'NAS TV');
+    assert.equal(formatShareLabel('/mnt/disk1'), 'Disk 1');
+    assert.equal(formatShareLabel('D:\\'), 'Drive D');
+    assert.equal(
+      formatShareLabel('/mnt/550e8400-e29b-41d4-a716-446655440000', ['Movies', 'TV Shows']),
+      'Movies & TV Shows'
+    );
   });
 });
