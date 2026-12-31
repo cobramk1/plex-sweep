@@ -65,7 +65,7 @@ function issueToTarget(issue: PlaybackIssue): DeleteTarget {
     mediaId: issue.mediaId,
     mediaType: issue.mediaType,
     title: issue.title,
-    subtitle: `${CODE_LABELS[issue.code]} • ${issue.libraryTitle}`,
+    subtitle: `${CODE_LABELS[issue.code] || issue.code} • ${issue.libraryTitle}`,
     libraryTitle: issue.libraryTitle,
     filePath: issue.filePath,
     size: issue.size,
@@ -185,28 +185,60 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
     }
   };
 
-  const filteredIssues = useMemo(() => {
+  const matchingByTypeAndSearch = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (status?.issues || []).filter((issue) => {
-      if (severityFilter !== 'all' && issue.severity !== severityFilter) return false;
       if (typeFilter !== 'all' && issue.mediaType !== typeFilter) return false;
       if (q) {
         const hit =
           issue.title.toLowerCase().includes(q) ||
           issue.reason.toLowerCase().includes(q) ||
           issue.filePath.toLowerCase().includes(q) ||
-          CODE_LABELS[issue.code].toLowerCase().includes(q);
+          (CODE_LABELS[issue.code] || issue.code).toLowerCase().includes(q);
         if (!hit) return false;
       }
       return true;
     });
-  }, [status?.issues, severityFilter, typeFilter, search]);
+  }, [status?.issues, typeFilter, search]);
+
+  const filteredIssues = useMemo(() => {
+    if (severityFilter === 'all') return matchingByTypeAndSearch;
+    return matchingByTypeAndSearch.filter((issue) => issue.severity === severityFilter);
+  }, [matchingByTypeAndSearch, severityFilter]);
+
+  const unplayableMatching = useMemo(
+    () => matchingByTypeAndSearch.filter((i) => i.severity === 'unplayable'),
+    [matchingByTypeAndSearch]
+  );
+
+  const selectedVisibleCount = useMemo(
+    () => filteredIssues.filter((i) => isSelected(targetKey(issueToTarget(i)))).length,
+    [filteredIssues, isSelected]
+  );
+
+  const allUnplayableSelected = useMemo(
+    () =>
+      unplayableMatching.length > 0 &&
+      unplayableMatching.every((i) => isSelected(targetKey(issueToTarget(i)))),
+    [unplayableMatching, isSelected]
+  );
+
+  const allVisibleSelected = useMemo(
+    () => filteredIssues.length > 0 && selectedVisibleCount === filteredIssues.length,
+    [filteredIssues.length, selectedVisibleCount]
+  );
 
   const handleSelectUnplayable = () => {
-    const targets = filteredIssues
-      .filter((i) => i.severity === 'unplayable')
-      .map(issueToTarget);
-    selectMany(targets);
+    if (unplayableMatching.length === 0) return;
+    if (severityFilter === 'warning') {
+      setSeverityFilter('unplayable');
+    }
+    selectMany(unplayableMatching.map(issueToTarget));
+  };
+
+  const handleSelectAllVisible = () => {
+    if (filteredIssues.length === 0) return;
+    selectMany(filteredIssues.map(issueToTarget));
   };
 
   const handleUnselectVisible = () => {
@@ -409,19 +441,42 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
           </div>
         </div>
 
-        {filteredIssues.length > 0 && (
-          <div className="flex items-center gap-2">
+        {(filteredIssues.length > 0 || unplayableMatching.length > 0) && (
+          <div className="flex flex-wrap items-center gap-2">
+            {unplayableMatching.length > 0 && (
+              <button
+                type="button"
+                onClick={handleSelectUnplayable}
+                className="rounded-xl bg-rose-600/90 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-rose-500"
+              >
+                {allUnplayableSelected
+                  ? `All Unplayable Selected (${unplayableMatching.length})`
+                  : `Select All Unplayable (${unplayableMatching.length})`}
+              </button>
+            )}
+            {(severityFilter === 'warning' ||
+              (severityFilter === 'all' &&
+                filteredIssues.length > unplayableMatching.length)) &&
+              filteredIssues.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllVisible}
+                  className="rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25"
+                >
+                  {allVisibleSelected
+                    ? `All ${severityFilter === 'warning' ? 'Warnings' : 'Visible'} Selected (${filteredIssues.length})`
+                    : severityFilter === 'warning'
+                      ? `Select All Warnings (${filteredIssues.length})`
+                      : `Select All Visible (${filteredIssues.length})`}
+                </button>
+              )}
             <button
-              onClick={handleSelectUnplayable}
-              className="rounded-xl bg-rose-600/90 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-rose-500"
-            >
-              Select All Unplayable
-            </button>
-            <button
+              type="button"
               onClick={handleUnselectVisible}
-              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-700"
+              disabled={selectedVisibleCount === 0}
+              className="rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-300 transition hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-45"
             >
-              Unselect Visible
+              Unselect Visible{selectedVisibleCount > 0 ? ` (${selectedVisibleCount})` : ''}
             </button>
           </div>
         )}
