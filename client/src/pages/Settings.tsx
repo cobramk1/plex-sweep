@@ -64,10 +64,17 @@ export function Settings({ settings, libraries, onSettingsUpdated, onResetDemo }
         return;
       }
       setDiscoveredLibs(result.libraries);
-      setMessage({
-        type: 'ok',
-        text: `Connected to "${result.serverName}" (v${result.version}) — found ${result.libraries.length} movie/TV libraries.`,
-      });
+      if (result.allowMediaDeletion === false) {
+        setMessage({
+          type: 'err',
+          text: `Connected to "${result.serverName}" (v${result.version}) with ${result.libraries.length} libraries, but "Allow media deletion" is currently DISABLED in Plex. Enable it under Plex Web → Settings → Library before deleting items.`,
+        });
+      } else {
+        setMessage({
+          type: 'ok',
+          text: `Connected to "${result.serverName}" (v${result.version}) — found ${result.libraries.length} movie/TV libraries.`,
+        });
+      }
     } catch (err) {
       setMessage({
         type: 'err',
@@ -273,7 +280,7 @@ export function Settings({ settings, libraries, onSettingsUpdated, onResetDemo }
             <strong>Required for deleting files:</strong> In Plex Web, go to{' '}
             <em>Settings → Library</em> and enable{' '}
             <strong>&ldquo;Allow media deletion&rdquo;</strong>. Otherwise Plex will return a{' '}
-            <code>403 Forbidden</code> error when deleting items.
+            <code>400 Bad Request</code> (or <code>403</code>) error when deleting items.
           </div>
         </div>
       </div>

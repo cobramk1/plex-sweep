@@ -7,6 +7,10 @@ services:
       - "5056:5056"
     volumes:
       - plexsweep_config:/app/config
+      # Optional: mount your media drives read-only at the SAME path Plex sees
+      # to show real free/total disk capacity in the Dashboard's Drive Breakdown:
+      # - /mnt/disk1:/mnt/disk1:ro
+      # - /mnt/disk2:/mnt/disk2:ro
     environment:
       - TZ=UTC
       - PORT=5056

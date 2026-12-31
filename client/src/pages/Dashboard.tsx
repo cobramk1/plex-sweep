@@ -141,6 +141,137 @@ export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
         </div>
       )}
 
+      {/* Storage Breakdown by Drive */}
+      {stats.drives && stats.drives.length > 0 && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-end justify-between gap-2">
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400">
+              Storage Breakdown by Drive
+            </h2>
+            {!stats.drives.some((d) => d.diskTotalBytes) && (
+              <span className="text-[11px] text-slate-400">
+                Mount drives read-only at matching paths (e.g.{' '}
+                <code className="text-slate-300">/mnt/disk1:/mnt/disk1:ro</code>) to see free/total disk capacity.
+              </span>
+            )}
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {stats.drives.map((drive) => {
+              const hasCapacity = Boolean(drive.diskTotalBytes && drive.diskTotalBytes > 0);
+              const usedPct = hasCapacity
+                ? Math.min(100, Math.round(((drive.diskUsedBytes ?? 0) / drive.diskTotalBytes!) * 100))
+                : stats.totalStorageBytes > 0
+                  ? Math.round((drive.plexBytes / stats.totalStorageBytes) * 100)
+                  : 0;
+              const barColor = hasCapacity
+                ? usedPct >= 90
+                  ? 'bg-gradient-to-r from-rose-500 to-red-400'
+                  : usedPct >= 75
+                    ? 'bg-gradient-to-r from-amber-500 to-orange-400'
+                    : 'bg-gradient-to-r from-indigo-500 to-emerald-400'
+                : 'bg-gradient-to-r from-indigo-500 to-purple-400';
+
+              return (
+                <div
+                  key={drive.driveRoot}
+                  className="glass-panel rounded-2xl p-5 space-y-3.5 transition hover:border-indigo-500/35"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-400/25 bg-indigo-500/15 text-indigo-300">
+                        <HardDrive className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-sm font-bold text-white" title={drive.driveRoot}>
+                          {drive.driveRoot}
+                        </div>
+                        <div className="text-[11px] text-slate-400">
+                          {drive.fileCount} file{drive.fileCount === 1 ? '' : 's'}
+                          {drive.diskStatsSource === 'host' && (
+                            <span className="ml-1.5 rounded bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-emerald-300">
+                              Host Mount
+                            </span>
+                          )}
+                          {drive.diskStatsSource === 'demo' && (
+                            <span className="ml-1.5 rounded bg-amber-500/15 px-1.5 py-0.2 text-[10px] font-semibold text-amber-300">
+                              Demo
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-xs font-bold text-slate-200">
+                      {usedPct}%
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="h-2.5 overflow-hidden rounded-full bg-slate-800">
+                      <div
+                        className={`h-full rounded-full transition-all ${barColor}`}
+                        style={{ width: `${Math.max(usedPct, drive.plexBytes > 0 ? 3 : 0)}%` }}
+                      />
+                    </div>
+                    {hasCapacity ? (
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>
+                          <strong className="text-white">{formatBytes(drive.diskUsedBytes ?? 0)}</strong> used
+                        </span>
+                        <span>
+                          <strong className="text-emerald-300">{formatBytes(drive.diskFreeBytes ?? 0)}</strong> free /{' '}
+                          {formatBytes(drive.diskTotalBytes!)}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>
+                          Plex media: <strong className="text-white">{formatBytes(drive.plexBytes)}</strong>
+                        </span>
+                        <span className="text-slate-400">{usedPct}% of library</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span className="inline-flex items-center gap-1">
+                        <Film className="h-3 w-3 text-indigo-400" />
+                        {formatBytes(drive.movieBytes)}
+                      </span>
+                      <span className="inline-flex items-center gap-1">
+                        <Tv className="h-3 w-3 text-purple-400" />
+                        {formatBytes(drive.showBytes)}
+                      </span>
+                    </div>
+                    {drive.reclaimableBytes > 0 && (
+                      <button
+                        onClick={() => onNavigate('duplicates')}
+                        className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
+                      >
+                        {formatBytes(drive.reclaimableBytes)} reclaimable ({drive.duplicateFileCount})
+                      </button>
+                    )}
+                  </div>
+
+                  {drive.libraries.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {drive.libraries.map((libName) => (
+                        <span
+                          key={libName}
+                          className="rounded-md border border-slate-700/70 bg-slate-900/70 px-2 py-0.5 text-[10px] font-medium text-slate-300"
+                        >
+                          {libName}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Libraries */}
       <div className="space-y-3">
         <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400">

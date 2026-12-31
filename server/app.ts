@@ -4,10 +4,13 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import type { AppSettingsUpdate, DeleteTarget } from '../shared/types';
 import {
   clearAuditLog,
+  clearErrorLog,
   getPublicSettings,
   loadAuditLog,
+  loadErrorLog,
   loadSettings,
   normalizePlexUrl,
+  recordErrorLog,
   updateSettings,
 } from './config';
 import { generateDemoArtworkSvg, resetDemoStore } from './demoData';
@@ -93,15 +96,32 @@ export function createApp(): express.Express {
 
       const client = new PlexClient(plexUrl, rawToken, current.clientId);
       const result = await client.testConnection();
+      if (!result.ok) {
+        recordErrorLog({
+          level: 'error',
+          source: 'plex',
+          message: result.error || 'Plex connection test failed.',
+          endpoint: 'POST /api/plex/test',
+          details: `Server URL: ${plexUrl}`,
+        });
+      }
       res.status(result.ok ? 200 : 400).json(result);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to test Plex connection.';
+      recordErrorLog({
+        level: 'error',
+        source: 'plex',
+        message: msg,
+        statusCode: 500,
+        endpoint: 'POST /api/plex/test',
+      });
       res.status(500).json({
         ok: false,
         serverName: '',
         version: '',
         machineIdentifier: '',
         libraries: [],
-        error: err instanceof Error ? err.message : 'Failed to test Plex connection.',
+        error: msg,
       });
     }
   });
@@ -112,9 +132,15 @@ export function createApp(): express.Express {
       const pin = await createOAuthPin(settings.clientId);
       res.json(pin);
     } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to start Plex OAuth login.',
+      const msg = err instanceof Error ? err.message : 'Unable to start Plex OAuth login.';
+      recordErrorLog({
+        level: 'error',
+        source: 'auth',
+        message: msg,
+        statusCode: 502,
+        endpoint: 'POST /api/plex/auth/pin',
       });
+      res.status(502).json({ error: msg });
     }
   });
 
@@ -134,9 +160,15 @@ export function createApp(): express.Express {
         settings: getPublicSettings(),
       });
     } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to check Plex OAuth status.',
+      const msg = err instanceof Error ? err.message : 'Unable to check Plex OAuth status.';
+      recordErrorLog({
+        level: 'error',
+        source: 'auth',
+        message: msg,
+        statusCode: 502,
+        endpoint: 'GET /api/plex/auth/pin/:id',
       });
+      res.status(502).json({ error: msg });
     }
   });
 
@@ -279,6 +311,45 @@ export function createApp(): express.Express {
     res.json({ ok: true });
   });
 
+  app.get('/api/logs', (req, res) => {
+    const allEntries = loadErrorLog();
+    const errorCount = allEntries.filter((e) => e.level === 'error').length;
+    const warnCount = allEntries.filter((e) => e.level === 'warn').length;
+
+    const levelParam = String(req.query.level || 'all');
+    const sourceParam = String(req.query.source || 'all');
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
+
+    let entries = allEntries;
+    if (levelParam === 'error' || levelParam === 'warn') {
+      entries = entries.filter((e) => e.level === levelParam);
+    }
+    if (sourceParam && sourceParam !== 'all') {
+      entries = entries.filter((e) => e.source === sourceParam);
+    }
+    if (search) {
+      entries = entries.filter(
+        (e) =>
+          e.message.toLowerCase().includes(search) ||
+          (e.endpoint && e.endpoint.toLowerCase().includes(search)) ||
+          (e.details && e.details.toLowerCase().includes(search)) ||
+          e.source.toLowerCase().includes(search)
+      );
+    }
+
+    res.json({
+      entries,
+      total: allEntries.length,
+      errorCount,
+      warnCount,
+    });
+  });
+
+  app.delete('/api/logs', (_req, res) => {
+    clearErrorLog();
+    res.json({ ok: true });
+  });
+
   app.post('/api/demo/reset', (_req, res) => {
     resetDemoStore();
     invalidateCache();
@@ -319,18 +390,39 @@ export function createApp(): express.Express {
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.send(image.buffer);
     } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Failed to load artwork.',
+      const msg = err instanceof Error ? err.message : 'Failed to load artwork.';
+      recordErrorLog({
+        level: 'warn',
+        source: 'image',
+        message: msg,
+        statusCode: 502,
+        endpoint: 'GET /api/plex/image',
+        details: typeof req.query.path === 'string' ? req.query.path : undefined,
       });
+      res.status(502).json({ error: msg });
     }
   });
 
   // Error handler for /api routes
-  app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
     console.error('[api] Error:', err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : 'Internal server error.',
+    const msg = err instanceof Error ? err.message : 'Internal server error.';
+    const source =
+      req.path.startsWith('/library') ||
+      req.path.startsWith('/dashboard') ||
+      req.path.startsWith('/duplicates')
+        ? 'scan'
+        : req.path.startsWith('/delete')
+          ? 'delete'
+          : 'api';
+    recordErrorLog({
+      level: 'error',
+      source,
+      message: msg,
+      statusCode: 500,
+      endpoint: `${req.method} /api${req.path}`,
     });
+    res.status(500).json({ error: msg });
   });
 
   // Serve compiled SPA in production

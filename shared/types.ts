@@ -246,13 +246,54 @@ export interface PlexTestResult {
   version: string;
   machineIdentifier: string;
   libraries: LibrarySection[];
+  allowMediaDeletion?: boolean | null;
   error?: string;
+}
+
+export interface DriveStorageBreakdown {
+  driveRoot: string;
+  label: string;
+  plexBytes: number;
+  movieBytes: number;
+  showBytes: number;
+  reclaimableBytes: number;
+  fileCount: number;
+  movieFileCount: number;
+  episodeFileCount: number;
+  duplicateFileCount: number;
+  libraries: string[];
+  diskTotalBytes?: number;
+  diskUsedBytes?: number;
+  diskFreeBytes?: number;
+  diskStatsSource?: 'host' | 'demo';
+}
+
+export type ErrorLogLevel = 'error' | 'warn';
+export type ErrorLogSource = 'plex' | 'delete' | 'scan' | 'auth' | 'image' | 'api' | 'system';
+
+export interface ErrorLogEntry {
+  id: string;
+  timestamp: string;
+  level: ErrorLogLevel;
+  source: ErrorLogSource;
+  message: string;
+  statusCode?: number;
+  endpoint?: string;
+  details?: string;
+}
+
+export interface ErrorLogsResponse {
+  entries: ErrorLogEntry[];
+  total: number;
+  errorCount: number;
+  warnCount: number;
 }
 
 export interface DashboardStats {
   configured: boolean;
   demoMode: boolean;
   dryRun: boolean;
+  allowMediaDeletion?: boolean | null;
   serverName: string;
   totalMovies: number;
   totalShows: number;
@@ -265,7 +306,9 @@ export interface DashboardStats {
   duplicateFileCount: number;
   reclaimableBytes: number;
   totalReclaimedBytes: number;
+  errorCount: number;
   libraries: LibrarySection[];
+  drives: DriveStorageBreakdown[];
   topLargestItems: MediaItem[];
   recentAudit: AuditEntry[];
   lastScannedAt: string;

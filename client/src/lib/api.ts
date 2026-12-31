@@ -6,6 +6,7 @@ import type {
   DeleteResponse,
   DeleteTarget,
   DuplicatesResponse,
+  ErrorLogsResponse,
   LibraryItemsResponse,
   MediaItemDetail,
   PlexServerResource,
@@ -105,5 +106,14 @@ export const api = {
   getAudit: () =>
     requestJson<{ entries: AuditEntry[]; totalReclaimedBytes: number }>('/api/audit'),
   clearAudit: () => requestJson<{ ok: boolean }>('/api/audit', { method: 'DELETE' }),
+  getLogs: (params?: { level?: string; source?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.level && params.level !== 'all') qs.set('level', params.level);
+    if (params?.source && params.source !== 'all') qs.set('source', params.source);
+    if (params?.search) qs.set('search', params.search);
+    const query = qs.toString();
+    return requestJson<ErrorLogsResponse>(`/api/logs${query ? `?${query}` : ''}`);
+  },
+  clearLogs: () => requestJson<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
   resetDemo: () => requestJson<{ ok: boolean }>('/api/demo/reset', { method: 'POST' }),
 };

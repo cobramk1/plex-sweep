@@ -5,6 +5,7 @@ import { PlexClient } from '../plexClient';
 
 let mockServer: Server;
 let baseUrl: string;
+let mockAllowMediaDeletion = false;
 
 const allMovies = [
   { ratingKey: '1', title: 'Movie One', year: 2020, Media: [{ id: '10', videoResolution: '1080', Part: [{ id: '100', file: '/m/1.mkv', size: 1000 }] }] },
@@ -41,9 +42,45 @@ before(async () => {
 
     if (url.pathname.startsWith('/slow')) {
       setTimeout(() => {
-        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (url.pathname === '/:/prefs') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          MediaContainer: {
+            Setting: [{ id: 'allowMediaDeletion', value: mockAllowMediaDeletion }],
+          },
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      res.writeHead(400, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>');
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ MediaContainer: {} }));
       }, 600);
+      return;
+    }
+
+    if (url.pathname === '/:/prefs') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          MediaContainer: {
+            Setting: [{ id: 'allowMediaDeletion', value: mockAllowMediaDeletion }],
+          },
+        })
+      );
+      return;
+    }
+
+    if (req.method === 'DELETE') {
+      res.writeHead(400, { 'Content-Type': 'text/html' });
+      res.end('<html><head><title>Bad Request</title></head><body><h1>400 Bad Request</h1></body></html>');
       return;
     }
 
@@ -141,5 +178,31 @@ describe('PlexClient pagination and timeouts', () => {
     assert.match(result.error!, /timed out/i);
     assert.match(result.error!, /LAN IP/i);
     assert.ok(result.error!.includes(baseUrl), 'Error message should include Plex URL');
+  });
+
+  it('diagnoses 400 Bad Request delete when allowMediaDeletion is disabled', async () => {
+    mockAllowMediaDeletion = false;
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    await assert.rejects(
+      () => client.deleteMetadataItem('123'),
+      (err: Error) => {
+        assert.match(err.message, /Allow media deletion.*disabled/i);
+        assert.ok(!err.message.includes('<html>'), 'Should not leak raw HTML');
+        return true;
+      }
+    );
+  });
+
+  it('diagnoses 400 Bad Request delete when allowMediaDeletion is enabled', async () => {
+    mockAllowMediaDeletion = true;
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    await assert.rejects(
+      () => client.deleteMediaVersion('123', '456'),
+      (err: Error) => {
+        assert.match(err.message, /read-write permissions/i);
+        assert.ok(!err.message.includes('<html>'), 'Should not leak raw HTML');
+        return true;
+      }
+    );
   });
 });

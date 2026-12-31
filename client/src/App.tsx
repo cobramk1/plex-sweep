@@ -17,6 +17,7 @@ import { Activity } from './pages/Activity';
 import { Dashboard } from './pages/Dashboard';
 import { Duplicates } from './pages/Duplicates';
 import { Library } from './pages/Library';
+import { Logs } from './pages/Logs';
 import { Settings } from './pages/Settings';
 
 function PlexSweepShell() {
@@ -128,10 +129,16 @@ function PlexSweepShell() {
       onNavigate={setActiveTab}
       settings={settings}
       duplicateCount={stats?.duplicateGroupCount ?? duplicateGroups.length}
+      errorCount={stats?.errorCount ?? 0}
       globalSearch={globalSearch}
       onGlobalSearchChange={setGlobalSearch}
       onGlobalSearchSubmit={() => {
-        if (activeTab === 'dashboard' || activeTab === 'activity' || activeTab === 'settings') {
+        if (
+          activeTab === 'dashboard' ||
+          activeTab === 'activity' ||
+          activeTab === 'logs' ||
+          activeTab === 'settings'
+        ) {
           setActiveTab('movies');
         }
       }}
@@ -177,6 +184,8 @@ function PlexSweepShell() {
 
       {activeTab === 'activity' && <Activity refreshNonce={refreshNonce} />}
 
+      {activeTab === 'logs' && <Logs refreshNonce={refreshNonce} onChanged={loadOverview} />}
+
       {activeTab === 'settings' && (
         <Settings
           settings={settings}
@@ -190,6 +199,7 @@ function PlexSweepShell() {
       <DeleteConfirmModal
         dryRun={settings.dryRun}
         demoMode={settings.demoMode}
+        allowMediaDeletion={stats?.allowMediaDeletion ?? null}
         duplicateGroups={duplicateGroups}
         onCompleted={handleDeleteCompleted}
       />

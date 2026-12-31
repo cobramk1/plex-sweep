@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import type { DuplicateGroup, EpisodeItem, MediaItem } from '../../shared/types';
+import { computeDriveBreakdown, extractDriveRoot } from '../storageEngine';
+
+const GB = 1024 * 1024 * 1024;
+
+describe('storageEngine', () => {
+  it('extracts drive roots across Linux, macOS, Synology, Windows, and UNC paths', () => {
+    assert.equal(extractDriveRoot('/mnt/disk1/Movies/Dune.mkv'), '/mnt/disk1');
+    assert.equal(extractDriveRoot('/media/4k-movies/Interstellar/movie.mkv'), '/media/4k-movies');
+    assert.equal(extractDriveRoot('/volume1/video/Shows/Andor/s01e01.mkv'), '/volume1');
+    assert.equal(extractDriveRoot('/Volumes/External8TB/Films/Arrival.mkv'), '/Volumes/External8TB');
+    assert.equal(extractDriveRoot('/run/media/liam/MediaDrive/Show/ep.mkv'), '/run/media/liam/MediaDrive');
+    assert.equal(extractDriveRoot('D:\\Movies\\Blade Runner\\br.mkv'), 'D:\\');
+    assert.equal(extractDriveRoot('\\\\nas\\media\\movies\\matrix.mkv'), '\\\\nas\\media');
+    assert.equal(extractDriveRoot(''), 'Unknown');
+  });
+
+  it('aggregates movie, TV episode, and duplicate reclaimable space per drive', () => {
+    const movies: MediaItem[] = [
+      {
+        ratingKey: 'm1',
+        type: 'movie',
+        title: 'Dune: Part Two',
+        viewCount: 0,
+        genres: [],
+        guids: [],
+        libraryKey: '1',
+        libraryTitle: '4K Movies',
+        totalSize: 70 * GB,
+        highestResolution: '4K',
+        mediaCount: 2,
+        hasDuplicates: true,
+        media: [
+          {
+            id: 'v1',
+            ratingKey: 'm1',
+            videoResolution: '4K',
+            size: 58 * GB,
+            filePath: '/mnt/disk1/4k-movies/Dune2.2160p.mkv',
+            parts: [{ id: 'p1', file: '/mnt/disk1/4k-movies/Dune2.2160p.mkv', size: 58 * GB }],
+            libraryKey: '1',
+            libraryTitle: '4K Movies',
+            itemTitle: 'Dune: Part Two',
+            qualityScore: 5000000,
+          },
+          {
+            id: 'v2',
+            ratingKey: 'm1',
+            videoResolution: '1080p',
+            size: 12 * GB,
+            filePath: '/mnt/disk2/movies/Dune2.1080p.mkv',
+            parts: [{ id: 'p2', file: '/mnt/disk2/movies/Dune2.1080p.mkv', size: 12 * GB }],
+            libraryKey: '2',
+            libraryTitle: 'Movies',
+            itemTitle: 'Dune: Part Two',
+            qualityScore: 4000000,
+          },
+        ],
+      },
+    ];
+
+    const eps = new Map<string, EpisodeItem[]>();
+    eps.set('s1', [
+      {
+        ratingKey: 'e1',
+        showRatingKey: 's1',
+        showTitle: 'Severance',
+        seasonNumber: 1,
+        episodeNumber: 1,
+        title: 'Pilot',
+        viewCount: 0,
+        libraryKey: '3',
+        libraryTitle: 'TV Shows',
+        totalSize: 10 * GB,
+        highestResolution: '4K',
+        hasDuplicates: false,
+        guids: [],
+        media: [
+          {
+            id: 'ev1',
+            ratingKey: 'e1',
+            videoResolution: '4K',
+            size: 10 * GB,
+            filePath: '/mnt/disk2/tv/Severance.S01E01.mkv',
+            parts: [{ id: 'ep1', file: '/mnt/disk2/tv/Severance.S01E01.mkv', size: 10 * GB }],
+            libraryKey: '3',
+            libraryTitle: 'TV Shows',
+            itemTitle: 'Severance S01E01',
+            qualityScore: 5000000,
+          },
+        ],
+      },
+    ]);
+
+    const duplicates: DuplicateGroup[] = [
+      {
+        groupId: 'g1',
+        kind: 'multi-version',
+        mediaType: 'movie',
+        title: 'Dune: Part Two',
+        reason: '2 merged versions',
+        totalSize: 70 * GB,
+        reclaimableSize: 12 * GB,
+        entries: [
+          {
+            id: 'media:m1:v1',
+            kind: 'media',
+            ratingKey: 'm1',
+            mediaId: 'v1',
+            mediaType: 'movie',
+            title: 'Dune: Part Two',
+            libraryKey: '1',
+            libraryTitle: '4K Movies',
+            filePath: '/mnt/disk1/4k-movies/Dune2.2160p.mkv',
+            size: 58 * GB,
+            videoResolution: '4K',
+            qualityScore: 5000000,
+            isRecommendedKeep: true,
+          },
+          {
+            id: 'media:m1:v2',
+            kind: 'media',
+            ratingKey: 'm1',
+            mediaId: 'v2',
+            mediaType: 'movie',
+            title: 'Dune: Part Two',
+            libraryKey: '2',
+            libraryTitle: 'Movies',
+            filePath: '/mnt/disk2/movies/Dune2.1080p.mkv',
+            size: 12 * GB,
+            videoResolution: '1080p',
+            qualityScore: 4000000,
+            isRecommendedKeep: false,
+          },
+        ],
+      },
+    ];
+
+    const drives = computeDriveBreakdown(movies, eps, duplicates, {
+      probeHostFs: false,
+      demoMode: false,
+    });
+
+    assert.equal(drives.length, 2);
+    assert.equal(drives[0].driveRoot, '/mnt/disk1');
+    assert.equal(drives[0].plexBytes, 58 * GB);
+    assert.equal(drives[0].movieBytes, 58 * GB);
+    assert.equal(drives[0].reclaimableBytes, 0);
+
+    assert.equal(drives[1].driveRoot, '/mnt/disk2');
+    assert.equal(drives[1].plexBytes, 22 * GB);
+    assert.equal(drives[1].movieBytes, 12 * GB);
+    assert.equal(drives[1].showBytes, 10 * GB);
+    assert.equal(drives[1].reclaimableBytes, 12 * GB);
+    assert.equal(drives[1].duplicateFileCount, 1);
+  });
+});

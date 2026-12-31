@@ -19,6 +19,7 @@ import { formatBytes, getArtworkUrl } from '../lib/format';
 interface DeleteConfirmModalProps {
   dryRun: boolean;
   demoMode: boolean;
+  allowMediaDeletion?: boolean | null;
   duplicateGroups: DuplicateGroup[];
   onCompleted: (response: DeleteResponse) => void;
 }
@@ -26,6 +27,7 @@ interface DeleteConfirmModalProps {
 export function DeleteConfirmModal({
   dryRun,
   demoMode,
+  allowMediaDeletion,
   duplicateGroups,
   onCompleted,
 }: DeleteConfirmModalProps) {
@@ -143,6 +145,20 @@ export function DeleteConfirmModal({
                     <div className="font-semibold">Dry Run Mode is ON</div>
                     <p className="text-xs text-amber-200/80 mt-0.5">
                       No media files will actually be deleted from Plex. The action will be logged in Activity as a simulation.
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {!dryRun && !demoMode && allowMediaDeletion === false && (
+                <div className="flex items-start gap-3 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3.5 text-sm text-amber-100">
+                  <ShieldAlert className="h-5 w-5 shrink-0 text-amber-300 mt-0.5" />
+                  <div>
+                    <div className="font-semibold">&ldquo;Allow media deletion&rdquo; is disabled in Plex</div>
+                    <p className="text-xs text-amber-100/85 mt-0.5">
+                      Plex will reject delete requests with <code>400 Bad Request</code> until you enable it. Open{' '}
+                      <strong>Plex Web → Settings → Library</strong>, check{' '}
+                      <strong>Allow media deletion</strong>, and save changes.
                     </p>
                   </div>
                 </div>

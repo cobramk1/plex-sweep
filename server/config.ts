@@ -1,7 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { AppSettingsPublic, AppSettingsUpdate, AuditEntry } from '../shared/types';
+import type {
+  AppSettingsPublic,
+  AppSettingsUpdate,
+  AuditEntry,
+  ErrorLogEntry,
+} from '../shared/types';
 
 export interface AppSettingsStored {
   plexUrl: string;
@@ -16,6 +21,7 @@ export interface AppSettingsStored {
 }
 
 const MAX_AUDIT_ENTRIES = 500;
+const MAX_ERROR_LOG_ENTRIES = 500;
 
 export function getConfigDir(): string {
   const configured = process.env.CONFIG_DIR;
@@ -28,6 +34,18 @@ function getSettingsPath(): string {
 
 function getAuditPath(): string {
   return path.join(getConfigDir(), 'audit.json');
+}
+
+function getErrorLogPath(): string {
+  return path.join(getConfigDir(), 'errors.json');
+}
+
+export function sanitizeLogText(input?: string): string | undefined {
+  if (!input) return undefined;
+  return input
+    .replace(/([?&]X-Plex-Token=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/(X-Plex-Token["']?\s*[:=]\s*["']?)[^\s"',;]+/gi, '$1[REDACTED]')
+    .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED]');
 }
 
 function ensureConfigDir(): void {
@@ -201,4 +219,45 @@ export function appendAuditEntries(newEntries: AuditEntry[]): AuditEntry[] {
 
 export function clearAuditLog(): void {
   atomicWriteJson(getAuditPath(), [], 0o600);
+}
+
+export function loadErrorLog(): ErrorLogEntry[] {
+  const errPath = getErrorLogPath();
+  try {
+    if (fs.existsSync(errPath)) {
+      const raw = fs.readFileSync(errPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as ErrorLogEntry[]) : [];
+    }
+  } catch (err) {
+    console.error('[config] Failed to read errors.json:', err);
+  }
+  return [];
+}
+
+export function recordErrorLog(
+  entry: Omit<ErrorLogEntry, 'id' | 'timestamp'>
+): ErrorLogEntry {
+  const fullEntry: ErrorLogEntry = {
+    id: crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    level: entry.level,
+    source: entry.source,
+    message: sanitizeLogText(entry.message) || 'Unknown error',
+    statusCode: entry.statusCode,
+    endpoint: sanitizeLogText(entry.endpoint),
+    details: sanitizeLogText(entry.details),
+  };
+  try {
+    const existing = loadErrorLog();
+    const combined = [fullEntry, ...existing].slice(0, MAX_ERROR_LOG_ENTRIES);
+    atomicWriteJson(getErrorLogPath(), combined, 0o600);
+  } catch (err) {
+    console.error('[config] Failed to persist errors.json:', err);
+  }
+  return fullEntry;
+}
+
+export function clearErrorLog(): void {
+  atomicWriteJson(getErrorLogPath(), [], 0o600);
 }

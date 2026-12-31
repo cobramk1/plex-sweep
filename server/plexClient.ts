@@ -29,6 +29,15 @@ function isTimeoutError(err: unknown): boolean {
   );
 }
 
+function stripHtml(raw: string): string {
+  return raw
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function formatFetchError(err: unknown, url: string, timeoutMs: number): Error {
   if (isTimeoutError(err)) {
     return new Error(
@@ -442,6 +451,26 @@ export class PlexClient {
     return collected;
   }
 
+  async getAllowMediaDeletion(): Promise<boolean | null> {
+    try {
+      const data = await this.requestJson<
+        PlexMediaContainer<{
+          Setting?: Array<{ id?: string; value?: string | number | boolean }>;
+        }>
+      >('/:/prefs', TEST_TIMEOUT_MS);
+      const settings = data.MediaContainer?.Setting;
+      if (!Array.isArray(settings)) return null;
+      const pref = settings.find((s) => s.id === 'allowMediaDeletion');
+      if (!pref) return null;
+      if (typeof pref.value === 'boolean') return pref.value;
+      if (typeof pref.value === 'number') return pref.value === 1;
+      const normalized = String(pref.value ?? '').trim().toLowerCase();
+      return normalized === 'true' || normalized === '1';
+    } catch {
+      return null;
+    }
+  }
+
   async testConnection(): Promise<PlexTestResult> {
     try {
       const info = await this.requestJson<
@@ -453,6 +482,7 @@ export class PlexClient {
       >('/', TEST_TIMEOUT_MS);
 
       const libraries = await this.getLibraries();
+      const allowMediaDeletion = await this.getAllowMediaDeletion();
 
       return {
         ok: true,
@@ -460,6 +490,7 @@ export class PlexClient {
         version: info.MediaContainer?.version || 'Unknown',
         machineIdentifier: info.MediaContainer?.machineIdentifier || '',
         libraries,
+        allowMediaDeletion,
       };
     } catch (err) {
       return {
@@ -601,9 +632,20 @@ export class PlexClient {
       throw formatFetchError(err, url, timeoutMs);
     }
 
-    if (res.status === 403) {
+    if (res.status === 400 || res.status === 403) {
+      const allowDeletion = await this.getAllowMediaDeletion();
+      if (allowDeletion === false) {
+        throw new Error(
+          `Plex rejected deletion (${res.status}): "Allow media deletion" is disabled on your Plex server. Open Plex Web → Settings → Library, check "Allow media deletion", and save.`
+        );
+      }
+      if (allowDeletion === true) {
+        throw new Error(
+          `Plex rejected deletion (${res.status}): "Allow media deletion" is enabled, so Plex could not remove the file on disk. Check that your Plex server/container has read-write permissions (not :ro) on the media folder, that you're signed in as the server owner, and that the file is not missing or locked.`
+        );
+      }
       throw new Error(
-        'Plex denied deletion (403 Forbidden). Enable "Allow media deletion" in Plex Web → Settings → Library.'
+        `Plex rejected deletion (${res.status}): Check that (1) "Allow media deletion" is enabled in Plex Web → Settings → Library, (2) you are signed in as the Plex server owner (not a managed/shared user), and (3) Plex has read-write permissions on the media directory.`
       );
     }
     if (res.status === 401) {
@@ -613,8 +655,10 @@ export class PlexClient {
       throw new Error('Item not found in Plex (404). It may have already been removed.');
     }
     if (!res.ok) {
-      const bodyText = await res.text().catch(() => '');
-      throw new Error(`Plex delete failed (${res.status})${bodyText ? `: ${bodyText.slice(0, 140)}` : ''}`);
+      const bodyText = stripHtml(await res.text().catch(() => ''));
+      throw new Error(
+        `Plex delete failed (${res.status})${bodyText ? `: ${bodyText.slice(0, 140)}` : ''}`
+      );
     }
     // Note: Plex DELETE often returns an empty 200/204 body — do not parse JSON unconditionally.
   }

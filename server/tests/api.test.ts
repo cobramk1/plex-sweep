@@ -218,4 +218,52 @@ describe('PlexSweep API', () => {
       assert.equal(res.status, 400, `Expected 400 for SSRF path: ${p}`);
     }
   });
+
+  it('exposes drive space breakdown and error logs with token redaction', async () => {
+    const dashRes = await fetch(`${baseUrl}/api/dashboard`);
+    assert.equal(dashRes.status, 200);
+    const dash = (await dashRes.json()) as {
+      drives: Array<{ driveRoot: string; plexBytes: number }>;
+      errorCount: number;
+    };
+    assert.ok(Array.isArray(dash.drives) && dash.drives.length > 0, 'Demo dashboard should include drives');
+
+    // Trigger a delete error so it gets recorded in errors.json
+    const failDel = await fetch(`${baseUrl}/api/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dryRun: false,
+        targets: [
+          {
+            kind: 'item',
+            ratingKey: 'missing-key-xyz?X-Plex-Token=secret-token-1234',
+            mediaType: 'movie',
+            title: 'Nonexistent Movie',
+            libraryTitle: 'Movies',
+            size: 1000,
+          },
+        ],
+      }),
+    });
+    assert.equal(failDel.status, 200);
+
+    const logsRes = await fetch(`${baseUrl}/api/logs`);
+    assert.equal(logsRes.status, 200);
+    const logs = (await logsRes.json()) as {
+      entries: Array<{ source: string; endpoint?: string; message: string }>;
+      errorCount: number;
+    };
+    assert.ok(logs.errorCount >= 1);
+    assert.equal(logs.entries[0].source, 'delete');
+    assert.ok(
+      !JSON.stringify(logs).includes('secret-token-1234'),
+      'Error logs must redact X-Plex-Token values'
+    );
+
+    const clearRes = await fetch(`${baseUrl}/api/logs`, { method: 'DELETE' });
+    assert.equal(clearRes.status, 200);
+    const afterClear = (await (await fetch(`${baseUrl}/api/logs`)).json()) as { total: number };
+    assert.equal(afterClear.total, 0);
+  });
 });

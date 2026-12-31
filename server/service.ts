@@ -5,6 +5,7 @@ import type {
   DeleteResponse,
   DeleteResultItem,
   DeleteTarget,
+  DriveStorageBreakdown,
   DuplicateGroup,
   DuplicatesResponse,
   EpisodeItem,
@@ -17,7 +18,9 @@ import type {
 import {
   appendAuditEntries,
   loadAuditLog,
+  loadErrorLog,
   loadSettings,
+  recordErrorLog,
   type AppSettingsStored,
 } from './config';
 import {
@@ -27,15 +30,18 @@ import {
 } from './demoData';
 import { findMovieDuplicates, findShowDuplicates, resolutionRank } from './duplicateEngine';
 import { PlexClient } from './plexClient';
+import { computeDriveBreakdown } from './storageEngine';
 
 interface LibrarySnapshot {
   libraries: LibrarySection[];
+  drives: DriveStorageBreakdown[];
   movies: MediaItem[];
   shows: MediaItem[];
   episodesByShowKey: Map<string, EpisodeItem[]>;
   movieDuplicates: DuplicateGroup[];
   showDuplicates: DuplicateGroup[];
   allDuplicates: DuplicateGroup[];
+  allowMediaDeletion: boolean | null;
   scannedAt: string;
   timestamp: number;
   settingsSignature: string;
@@ -97,6 +103,7 @@ async function buildSnapshot(
   let libraries: LibrarySection[] = [];
   let movies: MediaItem[] = [];
   let shows: MediaItem[] = [];
+  let allowMediaDeletion: boolean | null = settings.demoMode ? true : null;
   const episodesByShowKey = new Map<string, EpisodeItem[]>();
 
   if (settings.demoMode) {
@@ -122,6 +129,7 @@ async function buildSnapshot(
   } else if (settings.plexUrl && settings.plexToken) {
     const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
     const allLibs = await client.getLibraries();
+    allowMediaDeletion = await client.getAllowMediaDeletion();
     const enabled = settings.enabledLibraryKeys;
     libraries = allLibs.filter((lib) => enabled.length === 0 || enabled.includes(lib.key));
 
@@ -206,14 +214,21 @@ async function buildSnapshot(
     }
   }
 
+  const drives = computeDriveBreakdown(movies, episodesByShowKey, allDuplicates, {
+    probeHostFs: !settings.demoMode,
+    demoMode: settings.demoMode,
+  });
+
   const snapshot: LibrarySnapshot = {
     libraries,
+    drives,
     movies,
     shows,
     episodesByShowKey,
     movieDuplicates,
     showDuplicates,
     allDuplicates,
+    allowMediaDeletion,
     scannedAt: new Date().toISOString(),
     timestamp: Date.now(),
     settingsSignature: sig,
@@ -230,11 +245,14 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     .filter((a) => !a.dryRun && a.status === 'success')
     .reduce((sum, a) => sum + a.size, 0);
 
+  const errorCount = loadErrorLog().filter((e) => e.level === 'error').length;
+
   if (!isConfigured(settings)) {
     return {
       configured: false,
       demoMode: false,
       dryRun: settings.dryRun,
+      allowMediaDeletion: null,
       serverName: '',
       totalMovies: 0,
       totalShows: 0,
@@ -247,7 +265,9 @@ export async function getDashboardStats(): Promise<DashboardStats> {
       duplicateFileCount: 0,
       reclaimableBytes: 0,
       totalReclaimedBytes,
+      errorCount,
       libraries: [],
+      drives: [],
       topLargestItems: [],
       recentAudit: audit.slice(0, 8),
       lastScannedAt: new Date().toISOString(),
@@ -280,6 +300,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     configured: true,
     demoMode: settings.demoMode,
     dryRun: settings.dryRun,
+    allowMediaDeletion: snap.allowMediaDeletion,
     serverName: settings.demoMode ? 'Demo Media Server' : settings.serverName || 'Plex Media Server',
     totalMovies: snap.movies.length,
     totalShows: snap.shows.length,
@@ -292,7 +313,9 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     duplicateFileCount,
     reclaimableBytes,
     totalReclaimedBytes,
+    errorCount,
     libraries: snap.libraries,
+    drives: snap.drives,
     topLargestItems,
     recentAudit: audit.slice(0, 8),
     lastScannedAt: snap.scannedAt,
@@ -677,6 +700,18 @@ export async function executeBulkDelete(
         size: target.size || 0,
         status: 'error',
         error: errorMsg,
+      });
+      const statusMatch = errorMsg.match(/\((\d{3})\)/);
+      recordErrorLog({
+        level: 'error',
+        source: 'delete',
+        message: errorMsg,
+        statusCode: statusMatch ? Number(statusMatch[1]) : undefined,
+        endpoint:
+          target.kind === 'media' && target.mediaId
+            ? `DELETE /library/metadata/${target.ratingKey}/media/${target.mediaId}`
+            : `DELETE /library/metadata/${target.ratingKey}`,
+        details: `${target.title}${target.filePath ? ` — ${target.filePath}` : ''}`,
       });
     }
   }

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import {
   Activity,
   Copy,
+  FileWarning,
   Film,
   FlaskConical,
   LayoutDashboard,
@@ -18,13 +19,21 @@ import {
 } from 'lucide-react';
 import type { AppSettingsPublic } from '@shared/types';
 
-export type NavTab = 'dashboard' | 'duplicates' | 'movies' | 'shows' | 'activity' | 'settings';
+export type NavTab =
+  | 'dashboard'
+  | 'duplicates'
+  | 'movies'
+  | 'shows'
+  | 'activity'
+  | 'logs'
+  | 'settings';
 
 interface LayoutProps {
   activeTab: NavTab;
   onNavigate: (tab: NavTab) => void;
   settings: AppSettingsPublic;
   duplicateCount: number;
+  errorCount: number;
   globalSearch: string;
   onGlobalSearchChange: (val: string) => void;
   onGlobalSearchSubmit: () => void;
@@ -39,6 +48,7 @@ export function Layout({
   onNavigate,
   settings,
   duplicateCount,
+  errorCount,
   globalSearch,
   onGlobalSearchChange,
   onGlobalSearchSubmit,
@@ -54,12 +64,14 @@ export function Layout({
     label: string;
     icon: typeof LayoutDashboard;
     badge?: number;
+    badgeTone?: 'amber' | 'rose';
   }> = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-    { id: 'duplicates', label: 'Duplicates', icon: Copy, badge: duplicateCount },
+    { id: 'duplicates', label: 'Duplicates', icon: Copy, badge: duplicateCount, badgeTone: 'amber' },
     { id: 'movies', label: 'Movies', icon: Film },
     { id: 'shows', label: 'TV Shows', icon: Tv },
     { id: 'activity', label: 'Activity', icon: Activity },
+    { id: 'logs', label: 'Error Logs', icon: FileWarning, badge: errorCount, badgeTone: 'rose' },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -131,7 +143,9 @@ export function Layout({
                     className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${
                       active
                         ? 'bg-white/20 text-white'
-                        : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
+                        : item.badgeTone === 'rose'
+                          ? 'bg-rose-500/20 text-rose-300 border border-rose-400/35'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
                     }`}
                   >
                     {item.badge}
