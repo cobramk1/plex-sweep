@@ -261,6 +261,28 @@ describe('PlexSweep API', () => {
       'Error logs must redact X-Plex-Token values'
     );
 
+    const txtRes = await fetch(`${baseUrl}/api/logs/export?format=txt`);
+    assert.equal(txtRes.status, 200);
+    assert.match(txtRes.headers.get('content-type') || '', /text\/plain/);
+    assert.match(txtRes.headers.get('content-disposition') || '', /attachment/);
+    const txtBody = await txtRes.text();
+    assert.match(txtBody, /PLEXSWEEP ERROR REPORT/);
+    assert.match(txtBody, /FAILED DELETIONS/);
+    assert.ok(!txtBody.includes('super-secret-plex-token-9876'), 'Export must never leak active plexToken');
+    assert.ok(!txtBody.includes('secret-token-1234'), 'Export must never leak query token');
+
+    const jsonRes = await fetch(`${baseUrl}/api/logs/export?format=json`);
+    assert.equal(jsonRes.status, 200);
+    assert.match(jsonRes.headers.get('content-type') || '', /application\/json/);
+    const jsonBody = (await jsonRes.json()) as {
+      errorLogs: unknown[];
+      failedDeletions: unknown[];
+      settings: Record<string, unknown>;
+    };
+    assert.ok(Array.isArray(jsonBody.errorLogs) && jsonBody.errorLogs.length >= 1);
+    assert.ok(Array.isArray(jsonBody.failedDeletions) && jsonBody.failedDeletions.length >= 1);
+    assert.equal('plexToken' in jsonBody.settings, false);
+
     const clearRes = await fetch(`${baseUrl}/api/logs`, { method: 'DELETE' });
     assert.equal(clearRes.status, 200);
     const afterClear = (await (await fetch(`${baseUrl}/api/logs`)).json()) as { total: number };
@@ -322,5 +344,15 @@ describe('PlexSweep API', () => {
       })
     ).json()) as { ok: boolean };
     assert.equal(singleGood.ok, true);
+  });
+
+  it('validates ratingKey and handles Demo Mode cleanly on GET /api/plex/stream', async () => {
+    const badRes = await fetch(`${baseUrl}/api/plex/stream?ratingKey=${encodeURIComponent('../etc/passwd')}`);
+    assert.equal(badRes.status, 400);
+
+    const demoRes = await fetch(`${baseUrl}/api/plex/stream?ratingKey=m-106&mode=direct`);
+    assert.equal(demoRes.status, 400);
+    const demoBody = (await demoRes.json()) as { error: string };
+    assert.match(demoBody.error, /Demo Mode/i);
   });
 });

@@ -339,6 +339,17 @@ export function isValidPlexImagePath(rawPath: string): boolean {
   return true;
 }
 
+export function isValidPlexPartKey(partKey: string): boolean {
+  if (!partKey || typeof partKey !== 'string') return false;
+  const trimmed = partKey.trim();
+  if (!trimmed.startsWith('/library/parts/')) return false;
+  if (trimmed.includes('..') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return false;
+  }
+  if (/^\/?(https?:|file:|data:)/i.test(trimmed)) return false;
+  return true;
+}
+
 export async function createOAuthPin(clientId: string): Promise<{
   id: number;
   code: string;
@@ -844,6 +855,55 @@ export class PlexClient {
         reason: err instanceof Error ? err.message : 'Plex playback decision check failed.',
       };
     }
+  }
+
+  async openDirectStream(
+    partKey: string,
+    rangeHeader: string | undefined,
+    signal: AbortSignal
+  ): Promise<Response> {
+    if (!isValidPlexPartKey(partKey)) {
+      throw new Error('Invalid Plex stream part key.');
+    }
+    const headers: Record<string, string> = {
+      ...buildHeaders(this.clientId, this.token),
+      Accept: '*/*',
+    };
+    if (rangeHeader) {
+      headers.Range = rangeHeader;
+    }
+    return fetch(`${this.serverUrl}${partKey}`, { headers, signal });
+  }
+
+  async openTranscodeStream(
+    ratingKey: string,
+    mediaIndex: number,
+    signal: AbortSignal
+  ): Promise<Response> {
+    const metadataPath = `/library/metadata/${encodeURIComponent(ratingKey)}`;
+    const params = new URLSearchParams({
+      path: metadataPath,
+      mediaIndex: String(mediaIndex),
+      partIndex: '0',
+      protocol: 'http',
+      container: 'mp4',
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      audioChannels: '2',
+      maxVideoBitrate: '4000',
+      videoResolution: '1280x720',
+      directPlay: '0',
+      directStream: '0',
+      fastSeek: '1',
+      hasMDE: '1',
+      session: `plexsweep-play-${ratingKey}-${mediaIndex}-${Date.now()}`,
+    });
+    const url = `${this.serverUrl}/video/:/transcode/universal/start?${params.toString()}`;
+    const headers: Record<string, string> = {
+      ...buildHeaders(this.clientId, this.token),
+      Accept: '*/*',
+    };
+    return fetch(url, { headers, signal });
   }
 
   async fetchImage(plexPath: string, width = 400, height = 600): Promise<{

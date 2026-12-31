@@ -4,6 +4,8 @@ import {
   Check,
   CheckCircle2,
   ClipboardCopy,
+  Code2,
+  Download,
   RefreshCw,
   Search,
   Trash2,
@@ -29,6 +31,24 @@ const SOURCE_LABELS: Record<string, string> = {
   system: 'System',
 };
 
+function copyTextFallback(text: string): boolean {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
 export function Logs({ refreshNonce, onChanged }: LogsProps) {
   const [entries, setEntries] = useState<ErrorLogEntry[]>([]);
   const [errorCount, setErrorCount] = useState(0);
@@ -40,6 +60,10 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
+
+  const [showRaw, setShowRaw] = useState(false);
+  const [rawText, setRawText] = useState('');
+  const [loadingRaw, setLoadingRaw] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,30 +82,69 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
     load();
   }, [load, refreshNonce]);
 
+  const loadRawReport = useCallback(async () => {
+    setLoadingRaw(true);
+    try {
+      const text = await api.getLogsExportText();
+      setRawText(text);
+      return text;
+    } finally {
+      setLoadingRaw(false);
+    }
+  }, []);
+
+  const handleToggleRaw = async () => {
+    if (!showRaw) {
+      setShowRaw(true);
+      await loadRawReport();
+    } else {
+      setShowRaw(false);
+    }
+  };
+
   const handleClear = async () => {
     if (!window.confirm('Clear all saved error logs?')) return;
     await api.clearLogs();
+    setRawText('');
     await load();
     onChanged();
   };
 
   const handleCopyAll = async () => {
-    const text = entries
-      .map(
-        (e) =>
-          `[${e.timestamp}] [${e.level.toUpperCase()}] [${e.source.toUpperCase()}]${
-            e.statusCode ? ` (${e.statusCode})` : ''
-          } ${e.message}${e.endpoint ? `\n  Endpoint: ${e.endpoint}` : ''}${
-            e.details ? `\n  Details: ${e.details}` : ''
-          }`
-      )
-      .join('\n\n');
+    let text = rawText;
     try {
-      await navigator.clipboard.writeText(text);
+      if (!text) text = await loadRawReport();
+    } catch {
+      text = entries
+        .map(
+          (e) =>
+            `[${e.timestamp}] [${e.level.toUpperCase()}] [${e.source.toUpperCase()}]${
+              e.statusCode ? ` (${e.statusCode})` : ''
+            } ${e.message}${e.endpoint ? `\n  Endpoint: ${e.endpoint}` : ''}${
+              e.details ? `\n  Details: ${e.details}` : ''
+            }`
+        )
+        .join('\n\n');
+    }
+
+    let success = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        success = true;
+      }
+    } catch {
+      success = false;
+    }
+    if (!success) {
+      success = copyTextFallback(text);
+    }
+    if (success) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // Ignore clipboard failures in insecure HTTP contexts
+    } else {
+      setShowRaw(true);
+      setRawText(text);
     }
   };
 
@@ -102,31 +165,59 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/logs/export?format=txt"
+            download
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-lg shadow-indigo-600/20 transition hover:bg-indigo-500"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download .txt
+          </a>
+          <a
+            href="/api/logs/export?format=json"
+            download
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Download .json
+          </a>
           <button
-            onClick={load}
+            onClick={handleCopyAll}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-indigo-500/50"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                Copied!
+              </>
+            ) : (
+              <>
+                <ClipboardCopy className="h-3.5 w-3.5" />
+                Copy All
+              </>
+            )}
+          </button>
+          <button
+            onClick={handleToggleRaw}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              showRaw
+                ? 'border-indigo-400/50 bg-indigo-500/20 text-indigo-200'
+                : 'border-slate-700 bg-slate-800 text-slate-200 hover:border-indigo-500/50'
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" />
+            Raw Output
+          </button>
+          <button
+            onClick={() => {
+              void load();
+              if (showRaw) void loadRawReport();
+            }}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
           </button>
-          {entries.length > 0 && (
-            <button
-              onClick={handleCopyAll}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:border-indigo-500/50"
-            >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                  Copied!
-                </>
-              ) : (
-                <>
-                  <ClipboardCopy className="h-3.5 w-3.5" />
-                  Copy Logs
-                </>
-              )}
-            </button>
-          )}
           {total > 0 && (
             <button
               onClick={handleClear}
@@ -138,6 +229,21 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
           )}
         </div>
       </div>
+
+      {/* Raw Diagnostic Output */}
+      {showRaw && (
+        <div className="glass-panel rounded-2xl border border-indigo-500/30 p-4 space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold uppercase tracking-wider text-indigo-300">
+              Full Diagnostic Report (Safe to Upload — Tokens Redacted)
+            </span>
+            {loadingRaw && <span className="text-slate-400">Loading...</span>}
+          </div>
+          <pre className="max-h-96 overflow-auto rounded-xl border border-slate-800 bg-slate-950/90 p-3.5 font-mono text-[11px] leading-relaxed text-slate-200 whitespace-pre-wrap break-all select-all">
+            {rawText || 'Loading report...'}
+          </pre>
+        </div>
+      )}
 
       {/* Filter Bar */}
       <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl p-3.5">
@@ -195,7 +301,7 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
           <h2 className="text-xl font-bold text-white">No errors logged</h2>
           <p className="mt-1.5 max-w-md text-sm text-slate-400">
             {total === 0
-              ? 'Everything is running smoothly. Any Plex connection, scan, or deletion errors will appear here.'
+              ? 'Everything is running smoothly. Any Plex connection, scan, or deletion errors will appear here. You can still download the report above to share playback issues or system details.'
               : 'No log entries match your current filters.'}
           </p>
         </div>
@@ -245,7 +351,7 @@ export function Logs({ refreshNonce, onChanged }: LogsProps) {
                 </p>
 
                 {(entry.endpoint || entry.details) && (
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-400 space-y-1 break-all">
+                  <div className="rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2 font-mono text-[11px] text-slate-400 space-y-1 break-all whitespace-pre-wrap">
                     {entry.endpoint && (
                       <div>
                         <span className="text-slate-500">Endpoint: </span>

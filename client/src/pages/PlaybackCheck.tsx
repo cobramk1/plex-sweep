@@ -19,6 +19,7 @@ import type {
   PlaybackIssue,
   PlaybackIssueCode,
 } from '@shared/types';
+import type { PlayTarget } from '../components/VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import { api } from '../lib/api';
 import { formatBytes, formatTimestamp, getArtworkUrl, resolutionBadgeClasses } from '../lib/format';
@@ -27,6 +28,7 @@ interface PlaybackCheckProps {
   libraries: LibrarySection[];
   refreshNonce: number;
   onUpdated: () => void;
+  onPlay: (target: PlayTarget) => void;
 }
 
 const CODE_LABELS: Record<PlaybackIssueCode, string> = {
@@ -57,7 +59,7 @@ function issueToTarget(issue: PlaybackIssue): DeleteTarget {
   };
 }
 
-export function PlaybackCheck({ libraries, refreshNonce, onUpdated }: PlaybackCheckProps) {
+export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: PlaybackCheckProps) {
   const { isSelected, toggle, selectMany, deselectMany } = useSelection();
   const [status, setStatus] = useState<PlaybackCheckStatus | null>(null);
   const [loading, setLoading] = useState(true);
@@ -449,11 +451,30 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated }: PlaybackCh
                   </div>
                 </div>
 
-                <div className="ml-7 lg:ml-0 flex shrink-0 items-center gap-3">
-                  <div className="text-right">
+                <div className="ml-7 lg:ml-0 flex shrink-0 items-center gap-2.5">
+                  <div className="text-right mr-1">
                     <div className="text-xs font-bold text-white">{formatBytes(issue.size)}</div>
                     <div className="text-[11px] text-slate-400">{issue.libraryTitle}</div>
                   </div>
+                  <button
+                    onClick={() =>
+                      onPlay({
+                        ratingKey: issue.ratingKey,
+                        mediaId: issue.mediaId,
+                        title: issue.title,
+                        subtitle: issue.libraryTitle,
+                        filePath: issue.filePath,
+                        videoResolution: issue.videoResolution,
+                        videoCodec: issue.videoCodec,
+                        container: issue.container,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+                    title="Play video to check playback"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    Play
+                  </button>
                   <button
                     onClick={() => handleRetest(issue)}
                     disabled={testingKey === issue.id}

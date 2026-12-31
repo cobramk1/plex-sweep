@@ -1,5 +1,7 @@
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
+import type { ReadableStream as NodeWebReadableStream } from 'stream/web';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import type { AppSettingsUpdate, DeleteTarget } from '../shared/types';
 import {
@@ -8,9 +10,11 @@ import {
   getPublicSettings,
   loadAuditLog,
   loadErrorLog,
+  loadHealthCheckState,
   loadSettings,
   normalizePlexUrl,
   recordErrorLog,
+  sanitizeWithActiveToken,
   updateSettings,
 } from './config';
 import { generateDemoArtworkSvg, resetDemoStore } from './demoData';
@@ -354,6 +358,126 @@ export function createApp(): express.Express {
     res.json({ ok: true });
   });
 
+  app.get('/api/logs/export', (req, res) => {
+    const settings = loadSettings();
+    const errorLogs = loadErrorLog();
+    const failedDeletions = loadAuditLog().filter((e) => e.status === 'error');
+    const health = loadHealthCheckState();
+    const dateStamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+    const isInline = req.query.inline === '1' || req.query.inline === 'true';
+
+    let safePlexUrl = '';
+    if (settings.plexUrl) {
+      try {
+        const parsed = new URL(settings.plexUrl);
+        safePlexUrl = parsed.origin;
+      } catch {
+        safePlexUrl = sanitizeWithActiveToken(settings.plexUrl) || '';
+      }
+    }
+
+    const playbackIssues = (health?.issues || []).slice(0, 200);
+    const bundle = {
+      generatedAt: new Date().toISOString(),
+      appVersion: '1.0.0',
+      nodeVersion: process.version,
+      platform: process.platform,
+      settings: {
+        configured: settings.demoMode || Boolean(settings.plexUrl && settings.plexToken),
+        demoMode: settings.demoMode,
+        dryRun: settings.dryRun,
+        plexUrl: safePlexUrl,
+        serverName: settings.serverName,
+        serverVersion: settings.serverVersion,
+        enabledLibraryKeys: settings.enabledLibraryKeys,
+      },
+      errorLogs,
+      failedDeletions,
+      playbackCheck: health
+        ? {
+            running: health.running,
+            scope: health.scope,
+            total: health.total,
+            scanned: health.scanned,
+            healthy: health.healthy,
+            unplayableCount: health.unplayableCount,
+            warningCount: health.warningCount,
+            lastError: health.lastError,
+            issues: playbackIssues,
+          }
+        : null,
+    };
+
+    if (req.query.format === 'json') {
+      const safeJson = sanitizeWithActiveToken(JSON.stringify(bundle, null, 2)) || '{}';
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (!isInline) {
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="plexsweep-error-report-${dateStamp}.json"`
+        );
+      }
+      res.send(safeJson);
+      return;
+    }
+
+    const lines: string[] = [
+      '=== PLEXSWEEP ERROR REPORT ===',
+      `Generated: ${bundle.generatedAt}`,
+      `App Version: ${bundle.appVersion}`,
+      `Node: ${bundle.nodeVersion} (${bundle.platform})`,
+      `Mode: ${bundle.settings.demoMode ? 'Demo' : bundle.settings.configured ? 'Live Plex' : 'Unconfigured'}${bundle.settings.dryRun ? ' [DRY RUN]' : ''}`,
+      `Plex Origin: ${bundle.settings.plexUrl || '(none)'}`,
+      `Server: ${bundle.settings.serverName || '(unknown)'} ${bundle.settings.serverVersion || ''}`.trim(),
+      '',
+      `=== ERROR LOGS (${errorLogs.length}) ===`,
+    ];
+
+    if (errorLogs.length === 0) {
+      lines.push('(none)');
+    } else {
+      for (const e of errorLogs) {
+        lines.push(
+          `[${e.timestamp}] [${e.level.toUpperCase()}] [${e.source.toUpperCase()}]${
+            e.statusCode ? ` (HTTP ${e.statusCode})` : ''
+          } ${e.message}`
+        );
+        if (e.endpoint) lines.push(`  Endpoint: ${e.endpoint}`);
+        if (e.details) lines.push(`  Details: ${e.details}`);
+      }
+    }
+
+    lines.push('', `=== FAILED DELETIONS (${failedDeletions.length}) ===`);
+    if (failedDeletions.length === 0) {
+      lines.push('(none)');
+    } else {
+      for (const d of failedDeletions) {
+        lines.push(`[${d.timestamp}] [${d.mediaType.toUpperCase()}] ${d.title} — ${d.error || 'Unknown error'}`);
+        if (d.filePath) lines.push(`  File: ${d.filePath}`);
+      }
+    }
+
+    lines.push('', `=== PLAYBACK ISSUES (${playbackIssues.length}) ===`);
+    if (playbackIssues.length === 0) {
+      lines.push('(none)');
+    } else {
+      for (const p of playbackIssues) {
+        lines.push(`[${p.severity.toUpperCase()}] [${p.code}] ${p.title} — ${p.reason}`);
+        if (p.filePath) lines.push(`  File: ${p.filePath}`);
+      }
+    }
+
+    const safeText = sanitizeWithActiveToken(lines.join('\n')) || '';
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (!isInline) {
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="plexsweep-error-report-${dateStamp}.txt"`
+      );
+    }
+    res.send(safeText);
+  });
+
   app.get('/api/health-check', async (_req, res, next) => {
     try {
       const status = await getPlaybackCheckStatus();
@@ -403,6 +527,123 @@ export function createApp(): express.Express {
     resetDemoStore();
     invalidateCache();
     res.json({ ok: true });
+  });
+
+  app.get('/api/plex/stream', async (req, res) => {
+    const ratingKey = typeof req.query.ratingKey === 'string' ? req.query.ratingKey.trim() : '';
+    const mediaId =
+      typeof req.query.mediaId === 'string' && req.query.mediaId.trim()
+        ? req.query.mediaId.trim()
+        : undefined;
+    const mode = req.query.mode === 'transcode' ? 'transcode' : 'direct';
+
+    if (!ratingKey || !/^[A-Za-z0-9_-]+$/.test(ratingKey)) {
+      res.status(400).json({ error: 'Invalid or missing ratingKey.' });
+      return;
+    }
+
+    const settings = loadSettings();
+    if (settings.demoMode) {
+      res.status(400).json({
+        error: 'Live video streaming is unavailable in Demo Mode — connect a Plex server to play videos.',
+      });
+      return;
+    }
+    if (!settings.plexUrl || !settings.plexToken) {
+      res.status(404).json({ error: 'Plex server not configured.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const snap = await getSnapshot();
+      let mediaList = snap.movies.find((m) => m.ratingKey === ratingKey)?.media;
+      if (!mediaList) {
+        for (const eps of snap.episodesByShowKey.values()) {
+          const ep = eps.find((e) => e.ratingKey === ratingKey);
+          if (ep) {
+            mediaList = ep.media;
+            break;
+          }
+        }
+      }
+      if (!mediaList || mediaList.length === 0) {
+        res.status(404).json({ error: 'Video not found in library snapshot.' });
+        return;
+      }
+
+      const matchedIdx = mediaId
+        ? Math.max(0, mediaList.findIndex((m) => m.id === mediaId))
+        : 0;
+      const version = mediaList[matchedIdx] || mediaList[0];
+      const partKey = version.parts[0]?.key;
+
+      const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
+      let upstream: globalThis.Response;
+      if (mode === 'transcode') {
+        upstream = await client.openTranscodeStream(ratingKey, matchedIdx, controller.signal);
+      } else {
+        if (!partKey) {
+          res.status(404).json({ error: 'No Plex stream part key found for direct play.' });
+          return;
+        }
+        const range = typeof req.headers.range === 'string' ? req.headers.range : undefined;
+        upstream = await client.openDirectStream(partKey, range, controller.signal);
+      }
+
+      if (!upstream.ok || !upstream.body) {
+        const bodyText = await upstream.text().catch(() => '');
+        const cleanMsg = bodyText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const msg = `Plex stream failed (HTTP ${upstream.status})${cleanMsg ? `: ${cleanMsg}` : ''}`;
+        recordErrorLog({
+          level: 'error',
+          source: 'plex',
+          message: msg,
+          statusCode: upstream.status,
+          endpoint: `GET /api/plex/stream (${mode})`,
+          details: `ratingKey=${ratingKey}${mediaId ? `, mediaId=${mediaId}` : ''}`,
+        });
+        res.status(upstream.status >= 400 ? upstream.status : 502).json({ error: msg });
+        return;
+      }
+
+      res.status(upstream.status);
+      const fallbackType = mode === 'transcode' ? 'video/mp4' : 'application/octet-stream';
+      res.setHeader('Content-Type', upstream.headers.get('content-type') || fallbackType);
+      res.setHeader('Cache-Control', 'no-store');
+      for (const h of ['content-length', 'content-range', 'accept-ranges']) {
+        const val = upstream.headers.get(h);
+        if (val) res.setHeader(h, val);
+      }
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream);
+      nodeStream.on('error', (err) => {
+        if ((err as { name?: string }).name !== 'AbortError') {
+          res.destroy(err);
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if ((err as { name?: string }).name === 'AbortError') {
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Failed to stream video from Plex.';
+      recordErrorLog({
+        level: 'error',
+        source: 'plex',
+        message: msg,
+        statusCode: 502,
+        endpoint: `GET /api/plex/stream (${mode})`,
+        details: `ratingKey=${ratingKey}${mediaId ? `, mediaId=${mediaId}` : ''}`,
+      });
+      if (!res.headersSent) {
+        res.status(502).json({ error: msg });
+      }
+    }
   });
 
   app.get('/api/plex/image', async (req, res) => {
@@ -456,6 +697,17 @@ export function createApp(): express.Express {
   app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
     console.error('[api] Error:', err);
     const msg = err instanceof Error ? err.message : 'Internal server error.';
+    const causeCode =
+      err && typeof err === 'object'
+        ? (err as { cause?: { code?: string } }).cause?.code
+        : undefined;
+    const stackSnippet =
+      err instanceof Error && err.stack
+        ? err.stack.split('\n').slice(1, 4).join('\n')
+        : '';
+    const details = [causeCode ? `Cause: ${causeCode}` : '', stackSnippet]
+      .filter(Boolean)
+      .join('\n');
     const source =
       req.path.startsWith('/library') ||
       req.path.startsWith('/dashboard') ||
@@ -470,6 +722,7 @@ export function createApp(): express.Express {
       message: msg,
       statusCode: 500,
       endpoint: `${req.method} /api${req.path}`,
+      details: details || undefined,
     });
     res.status(500).json({ error: msg });
   });

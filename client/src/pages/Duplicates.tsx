@@ -5,6 +5,7 @@ import {
   Copy,
   Film,
   HardDrive,
+  Play,
   Search,
   Sparkles,
   Tv,
@@ -16,6 +17,7 @@ import type {
   DuplicateGroup,
   DuplicateKeepRule,
 } from '@shared/types';
+import type { PlayTarget } from '../components/VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import {
   formatAudioChannels,
@@ -29,6 +31,7 @@ import {
 interface DuplicatesProps {
   groups: DuplicateGroup[];
   globalSearch: string;
+  onPlay: (target: PlayTarget) => void;
 }
 
 function entryToTarget(entry: DuplicateEntry, groupId: string): DeleteTarget {
@@ -77,7 +80,7 @@ function selectRedundantEntries(
   return results;
 }
 
-export function Duplicates({ groups, globalSearch }: DuplicatesProps) {
+export function Duplicates({ groups, globalSearch, onPlay }: DuplicatesProps) {
   const { isSelected, toggle, selectMany, deselectMany } = useSelection();
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'tv'>('all');
   const [libraryFilter, setLibraryFilter] = useState<string>('all');
@@ -428,7 +431,32 @@ export function Duplicates({ groups, globalSearch }: DuplicatesProps) {
                           </div>
                         </div>
 
-                        <div className="ml-7 lg:ml-0 flex shrink-0 items-center gap-5 text-right">
+                        <div className="ml-7 lg:ml-0 flex shrink-0 items-center gap-4 text-right">
+                          {entry.mediaType !== 'show' && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onPlay({
+                                  ratingKey: entry.ratingKey,
+                                  mediaId: entry.mediaId,
+                                  title: entry.title,
+                                  subtitle: entry.subtitle || entry.libraryTitle,
+                                  filePath: entry.filePath,
+                                  videoResolution: entry.videoResolution,
+                                  videoCodec: entry.videoCodec,
+                                  audioCodec: entry.audioCodec,
+                                  container: entry.container,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+                              title="Play this copy"
+                            >
+                              <Play className="h-3 w-3 fill-current" />
+                              Play
+                            </button>
+                          )}
                           <div className="hidden sm:block">
                             <div className="text-[10px] uppercase tracking-wider text-slate-500">
                               Added

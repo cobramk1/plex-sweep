@@ -10,11 +10,13 @@ import {
   LayoutGrid,
   List,
   Loader2,
+  Play,
   Square,
   Star,
   Tv,
 } from 'lucide-react';
 import type { DeleteTarget, LibraryItemsResponse, MediaItem } from '@shared/types';
+import type { PlayTarget } from '../components/VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import { api } from '../lib/api';
 import { formatBytes, getArtworkUrl, resolutionBadgeClasses } from '../lib/format';
@@ -24,6 +26,7 @@ interface LibraryProps {
   globalSearch: string;
   refreshNonce: number;
   onOpenDetail: (ratingKey: string) => void;
+  onPlay: (target: PlayTarget) => void;
 }
 
 function itemToTarget(item: MediaItem): DeleteTarget {
@@ -40,7 +43,7 @@ function itemToTarget(item: MediaItem): DeleteTarget {
   };
 }
 
-export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail }: LibraryProps) {
+export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail, onPlay }: LibraryProps) {
   const { isSelected, toggleWithRange, selectMany, deselectMany } = useSelection();
   const [data, setData] = useState<LibraryItemsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -371,6 +374,30 @@ export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail }:
                     <Check className="h-4 w-4 stroke-[3]" />
                   </button>
 
+                  {/* Hover Play button for Movies */}
+                  {item.type === 'movie' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlay({
+                          ratingKey: item.ratingKey,
+                          title: item.title,
+                          subtitle: item.libraryTitle,
+                          filePath: item.media[0]?.filePath,
+                          videoResolution: item.highestResolution,
+                          videoCodec: item.media[0]?.videoCodec,
+                          audioCodec: item.media[0]?.audioCodec,
+                          container: item.media[0]?.container,
+                        });
+                      }}
+                      aria-label={`Play ${item.title}`}
+                      className="absolute left-1/2 top-1/2 z-10 flex h-12 w-12 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/25 bg-indigo-600/90 text-white opacity-0 shadow-xl backdrop-blur-sm transition duration-200 hover:scale-105 hover:bg-indigo-500 group-hover:opacity-100"
+                    >
+                      <Play className="h-5 w-5 fill-current ml-0.5" />
+                    </button>
+                  )}
+
                   {/* Resolution & Duplicate badges */}
                   <div className="absolute right-2.5 top-2.5 flex flex-col items-end gap-1">
                     <span
@@ -484,6 +511,28 @@ export function Library({ mediaType, globalSearch, refreshNonce, onOpenDetail }:
                                 <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
                                   DUP
                                 </span>
+                              )}
+                              {item.type === 'movie' && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onPlay({
+                                      ratingKey: item.ratingKey,
+                                      title: item.title,
+                                      subtitle: item.libraryTitle,
+                                      filePath: item.media[0]?.filePath,
+                                      videoResolution: item.highestResolution,
+                                      videoCodec: item.media[0]?.videoCodec,
+                                      audioCodec: item.media[0]?.audioCodec,
+                                      container: item.media[0]?.container,
+                                    });
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-md border border-indigo-400/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                                >
+                                  <Play className="h-2.5 w-2.5 fill-current" />
+                                  Play
+                                </button>
                               )}
                             </div>
                             {item.type === 'show' && (

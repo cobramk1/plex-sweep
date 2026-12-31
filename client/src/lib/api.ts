@@ -117,6 +117,11 @@ export const api = {
     return requestJson<ErrorLogsResponse>(`/api/logs${query ? `?${query}` : ''}`);
   },
   clearLogs: () => requestJson<{ ok: boolean }>('/api/logs', { method: 'DELETE' }),
+  getLogsExportText: async () => {
+    const res = await fetch('/api/logs/export?format=txt&inline=1');
+    if (!res.ok) throw new Error(`Failed to export error report (${res.status})`);
+    return res.text();
+  },
   getHealthCheck: () => requestJson<PlaybackCheckStatus>('/api/health-check'),
   startHealthCheck: (params: {
     scope?: 'all' | 'movie' | 'episode';

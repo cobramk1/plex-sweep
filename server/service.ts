@@ -1091,6 +1091,8 @@ export async function startPlaybackCheck(options?: {
   // Run asynchronously with modest concurrency so Plex isn't overloaded
   void (async () => {
     let index = 0;
+    let loggedErrors = 0;
+    const MAX_LOGGED_SCAN_ERRORS = 50;
     const concurrency = 2;
 
     const worker = async () => {
@@ -1105,13 +1107,40 @@ export async function startPlaybackCheck(options?: {
           if (issue) {
             deepIssues.push(issue);
             job.issues = [...deepIssues];
+            if (
+              (issue.code === 'stream_error' || issue.code === 'transcode_rejected') &&
+              loggedErrors < MAX_LOGGED_SCAN_ERRORS
+            ) {
+              loggedErrors += 1;
+              recordErrorLog({
+                level: 'error',
+                source: 'scan',
+                message: issue.reason,
+                endpoint: target.version.parts[0]?.key || `/library/metadata/${target.ratingKey}`,
+                details: `${target.title}${target.version.filePath ? ` (${target.version.filePath})` : ''}`,
+              });
+            }
           } else {
             job.healthy += 1;
           }
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Probe error';
+          const stackSnippet =
+            err instanceof Error && err.stack
+              ? `\n${err.stack.split('\n').slice(1, 5).join('\n')}`
+              : '';
           deepIssues.push(buildProbeIssue(target, 'warning', 'stream_error', msg));
           job.issues = [...deepIssues];
+          if (loggedErrors < MAX_LOGGED_SCAN_ERRORS) {
+            loggedErrors += 1;
+            recordErrorLog({
+              level: 'error',
+              source: 'scan',
+              message: msg,
+              endpoint: target.version.parts[0]?.key || `/library/metadata/${target.ratingKey}`,
+              details: `${target.title}${target.version.filePath ? ` (${target.version.filePath})` : ''}${stackSnippet}`,
+            });
+          }
         } finally {
           job.scanned += 1;
         }

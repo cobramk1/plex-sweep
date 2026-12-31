@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { DeleteTarget, EpisodeItem, MediaItemDetail, PlaybackIssue } from '@shared/types';
+import type { PlayTarget } from './VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import { api } from '../lib/api';
 import {
@@ -30,9 +31,10 @@ import {
 interface MediaDetailModalProps {
   ratingKey: string | null;
   onClose: () => void;
+  onPlay: (target: PlayTarget) => void;
 }
 
-export function MediaDetailModal({ ratingKey, onClose }: MediaDetailModalProps) {
+export function MediaDetailModal({ ratingKey, onClose, onPlay }: MediaDetailModalProps) {
   const { isSelected, toggle, openReview } = useSelection();
   const [detail, setDetail] = useState<MediaItemDetail | null>(null);
   const [loading, setLoading] = useState(false);
@@ -407,10 +409,30 @@ export function MediaDetailModal({ ratingKey, onClose }: MediaDetailModalProps) 
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-3 shrink-0">
+                            <div className="flex items-center gap-2.5 shrink-0">
                               <span className="text-sm font-bold text-white">
                                 {formatBytes(version.size)}
                               </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPlay({
+                                    ratingKey: detail.ratingKey,
+                                    mediaId: version.id,
+                                    title: `${detail.title} (${version.videoResolution})`,
+                                    subtitle: detail.libraryTitle,
+                                    filePath: version.filePath,
+                                    videoResolution: version.videoResolution,
+                                    videoCodec: version.videoCodec,
+                                    audioCodec: version.audioCodec,
+                                    container: version.container,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
+                              >
+                                <Play className="h-3.5 w-3.5 fill-current" />
+                                Play
+                              </button>
                               <button
                                 onClick={() => toggle(fileTarget)}
                                 className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
@@ -505,9 +527,32 @@ export function MediaDetailModal({ ratingKey, onClose }: MediaDetailModalProps) 
                                         </span>
                                       )}
                                     </div>
-                                    <span className="shrink-0 text-xs font-semibold text-slate-300">
-                                      {formatBytes(ep.totalSize)}
-                                    </span>
+                                    <div className="flex shrink-0 items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onPlay({
+                                            ratingKey: ep.ratingKey,
+                                            mediaId: ep.media[0]?.id,
+                                            title: `${ep.showTitle} — S${String(ep.seasonNumber).padStart(2, '0')}E${String(ep.episodeNumber).padStart(2, '0')} ${ep.title}`,
+                                            subtitle: ep.libraryTitle,
+                                            filePath: ep.media[0]?.filePath,
+                                            videoResolution: ep.highestResolution,
+                                            videoCodec: ep.media[0]?.videoCodec,
+                                            audioCodec: ep.media[0]?.audioCodec,
+                                            container: ep.media[0]?.container,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/30 bg-indigo-500/15 px-2 py-1 text-[11px] font-semibold text-indigo-200 hover:bg-indigo-500/25"
+                                        title="Play episode"
+                                      >
+                                        <Play className="h-3 w-3 fill-current" />
+                                        Play
+                                      </button>
+                                      <span className="shrink-0 text-xs font-semibold text-slate-300">
+                                        {formatBytes(ep.totalSize)}
+                                      </span>
+                                    </div>
                                   </div>
 
                                   {ep.media.length > 1 && (

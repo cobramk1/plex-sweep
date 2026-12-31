@@ -80,6 +80,20 @@ export function sanitizeLogText(input?: string): string | undefined {
     .replace(/(Bearer\s+)[A-Za-z0-9\-._~+/]+=*/gi, '$1[REDACTED]');
 }
 
+export function sanitizeWithActiveToken(input?: string): string | undefined {
+  const base = sanitizeLogText(input);
+  if (!base) return base;
+  try {
+    const token = loadSettings().plexToken;
+    if (token && token.length >= 6) {
+      return base.split(token).join('[REDACTED]');
+    }
+  } catch {
+    // Ignore settings read errors during sanitization
+  }
+  return base;
+}
+
 function ensureConfigDir(): void {
   const dir = getConfigDir();
   if (!fs.existsSync(dir)) {

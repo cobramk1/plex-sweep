@@ -11,6 +11,7 @@ import { DeleteConfirmModal } from './components/DeleteConfirmModal';
 import { Layout, type NavTab } from './components/Layout';
 import { MediaDetailModal } from './components/MediaDetailModal';
 import { Onboarding } from './components/Onboarding';
+import { VideoPlayerModal, type PlayTarget } from './components/VideoPlayerModal';
 import { SelectionProvider, useSelection } from './context/SelectionContext';
 import { api } from './lib/api';
 import { Activity } from './pages/Activity';
@@ -34,6 +35,7 @@ function PlexSweepShell() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [globalSearch, setGlobalSearch] = useState('');
   const [detailRatingKey, setDetailRatingKey] = useState<string | null>(null);
+  const [playTarget, setPlayTarget] = useState<PlayTarget | null>(null);
 
   const loadOverview = useCallback(async () => {
     try {
@@ -176,7 +178,11 @@ function PlexSweepShell() {
       )}
 
       {activeTab === 'duplicates' && (
-        <Duplicates groups={duplicateGroups} globalSearch={globalSearch} />
+        <Duplicates
+          groups={duplicateGroups}
+          globalSearch={globalSearch}
+          onPlay={setPlayTarget}
+        />
       )}
 
       {activeTab === 'movies' && (
@@ -185,6 +191,7 @@ function PlexSweepShell() {
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
           onOpenDetail={setDetailRatingKey}
+          onPlay={setPlayTarget}
         />
       )}
 
@@ -194,6 +201,7 @@ function PlexSweepShell() {
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
           onOpenDetail={setDetailRatingKey}
+          onPlay={setPlayTarget}
         />
       )}
 
@@ -202,6 +210,7 @@ function PlexSweepShell() {
           libraries={stats?.libraries || []}
           refreshNonce={refreshNonce}
           onUpdated={loadOverview}
+          onPlay={setPlayTarget}
         />
       )}
 
@@ -229,6 +238,13 @@ function PlexSweepShell() {
       <MediaDetailModal
         ratingKey={detailRatingKey}
         onClose={() => setDetailRatingKey(null)}
+        onPlay={setPlayTarget}
+      />
+      <VideoPlayerModal
+        target={playTarget}
+        demoMode={settings.demoMode}
+        machineIdentifier={settings.machineIdentifier}
+        onClose={() => setPlayTarget(null)}
       />
     </Layout>
   );
