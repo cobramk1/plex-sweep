@@ -1,49 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#0b1120" />
-      <stop offset="48%" stop-color="#4f46e5" />
+      <stop offset="0%" stop-color="#6366f1" />
       <stop offset="100%" stop-color="#9333ea" />
     </linearGradient>
-    <linearGradient id="glow" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
-      <stop offset="50%" stop-color="#ffffff" stop-opacity="0.06" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-    </linearGradient>
-    <linearGradient id="chevron" x1="34" y1="26" x2="88" y2="102" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#fde047" />
-      <stop offset="45%" stop-color="#fbbf24" />
-      <stop offset="100%" stop-color="#d97706" />
-    </linearGradient>
-    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="4" stdDeviation="5" flood-color="#0b1120" flood-opacity="0.45" />
-    </filter>
   </defs>
-
-  <!-- Rounded app tile -->
-  <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#bg)" />
-  <rect x="4.75" y="4.75" width="118.5" height="118.5" rx="27.25" stroke="url(#glow)" stroke-width="1.5" />
-
-  <!-- Subtle diagonal sheen -->
-  <ellipse cx="38" cy="24" rx="52" ry="30" fill="#818cf8" fill-opacity="0.18" />
-
-  <!-- Bold Plex-inspired play chevron -->
-  <g filter="url(#softShadow)">
-    <path
-      d="M36 27.5H54.5C56.4 27.5 58.1 28.4 59.1 30L80.6 61.3C81.8 63 81.8 65.2 80.6 66.9L59.1 98C58.1 99.6 56.4 100.5 54.5 100.5H36C33.5 100.5 32.1 97.7 33.5 95.7L55.2 64L33.5 32.3C32.1 30.3 33.5 27.5 36 27.5Z"
-      fill="url(#chevron)"
-    />
+  <rect x="0" y="0" width="128" height="128" rx="40" fill="url(#bg)" />
+  <g transform="translate(28 28) scale(3)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z" />
+    <path d="M20 3v4" />
+    <path d="M22 5h-4" />
+    <path d="M4 17v2" />
+    <path d="M5 18H3" />
   </g>
-
-  <!-- Primary 4-point sweep sparkle -->
-  <path
-    d="M93 20C93 28.8 96.7 32.5 105.5 32.5C96.7 32.5 93 36.2 93 45C93 36.2 89.3 32.5 80.5 32.5C89.3 32.5 93 28.8 93 20Z"
-    fill="#ffffff"
-  />
-
-  <!-- Secondary 4-point sweep sparkle -->
-  <path
-    d="M104 45.5C104 50.2 106 52.2 110.7 52.2C106 52.2 104 54.2 104 58.9C104 54.2 102 52.2 97.3 52.2C102 52.2 104 50.2 104 45.5Z"
-    fill="#e0e7ff"
-  />
 </svg>
