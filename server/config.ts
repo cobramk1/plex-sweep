@@ -1,0 +1,204 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import type { AppSettingsPublic, AppSettingsUpdate, AuditEntry } from '../shared/types';
+
+export interface AppSettingsStored {
+  plexUrl: string;
+  plexToken: string;
+  serverName: string;
+  serverVersion: string;
+  machineIdentifier: string;
+  enabledLibraryKeys: string[];
+  dryRun: boolean;
+  demoMode: boolean;
+  clientId: string;
+}
+
+const MAX_AUDIT_ENTRIES = 500;
+
+export function getConfigDir(): string {
+  const configured = process.env.CONFIG_DIR;
+  return configured ? path.resolve(configured) : path.resolve(process.cwd(), 'config');
+}
+
+function getSettingsPath(): string {
+  return path.join(getConfigDir(), 'settings.json');
+}
+
+function getAuditPath(): string {
+  return path.join(getConfigDir(), 'audit.json');
+}
+
+function ensureConfigDir(): void {
+  const dir = getConfigDir();
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+
+function atomicWriteJson(filePath: string, data: unknown, mode = 0o600): void {
+  ensureConfigDir();
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode });
+  fs.renameSync(tmpPath, filePath);
+  try {
+    fs.chmodSync(filePath, mode);
+  } catch {
+    // Ignore chmod errors on filesystems that don't support POSIX modes
+  }
+}
+
+export function normalizePlexUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  return trimmed;
+}
+
+function defaultSettings(): AppSettingsStored {
+  const envUrl = process.env.PLEX_URL ? normalizePlexUrl(process.env.PLEX_URL) : '';
+  const envToken = process.env.PLEX_TOKEN?.trim() || '';
+  const envDemo = /^true|1|yes$/i.test(process.env.DEMO_MODE || '');
+
+  return {
+    plexUrl: envUrl,
+    plexToken: envToken,
+    serverName: envDemo ? 'Demo Media Server' : envUrl ? 'Plex Media Server' : '',
+    serverVersion: envDemo ? '1.41.5-demo' : '',
+    machineIdentifier: envDemo ? 'demo-plexsweep-server' : '',
+    enabledLibraryKeys: [],
+    dryRun: false,
+    demoMode: envDemo,
+    clientId: crypto.randomUUID(),
+  };
+}
+
+export function loadSettings(): AppSettingsStored {
+  const settingsPath = getSettingsPath();
+  try {
+    if (fs.existsSync(settingsPath)) {
+      const raw = fs.readFileSync(settingsPath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<AppSettingsStored>;
+      const clientId =
+        typeof parsed.clientId === 'string' && parsed.clientId.trim()
+          ? parsed.clientId.trim()
+          : crypto.randomUUID();
+      return {
+        plexUrl: typeof parsed.plexUrl === 'string' ? normalizePlexUrl(parsed.plexUrl) : '',
+        plexToken: typeof parsed.plexToken === 'string' ? parsed.plexToken.trim() : '',
+        serverName: typeof parsed.serverName === 'string' ? parsed.serverName : '',
+        serverVersion: typeof parsed.serverVersion === 'string' ? parsed.serverVersion : '',
+        machineIdentifier: typeof parsed.machineIdentifier === 'string' ? parsed.machineIdentifier : '',
+        enabledLibraryKeys: Array.isArray(parsed.enabledLibraryKeys)
+          ? parsed.enabledLibraryKeys.filter((k): k is string => typeof k === 'string')
+          : [],
+        dryRun: Boolean(parsed.dryRun),
+        demoMode: Boolean(parsed.demoMode),
+        clientId,
+      };
+    }
+  } catch (err) {
+    console.error('[config] Failed to read settings.json, falling back to defaults:', err);
+  }
+
+  const defaults = defaultSettings();
+  atomicWriteJson(settingsPath, defaults, 0o600);
+  return defaults;
+}
+
+export function saveSettings(settings: AppSettingsStored): AppSettingsStored {
+  atomicWriteJson(getSettingsPath(), settings, 0o600);
+  return settings;
+}
+
+export function updateSettings(patch: AppSettingsUpdate): AppSettingsStored {
+  const current = loadSettings();
+  const next: AppSettingsStored = { ...current };
+
+  if (patch.plexUrl !== undefined) {
+    next.plexUrl = normalizePlexUrl(patch.plexUrl);
+  }
+  if (patch.clearToken) {
+    next.plexToken = '';
+  } else if (patch.plexToken !== undefined && patch.plexToken.trim() !== '') {
+    next.plexToken = patch.plexToken.trim();
+  }
+  if (patch.serverName !== undefined) {
+    next.serverName = patch.serverName.trim();
+  }
+  if (patch.serverVersion !== undefined) {
+    next.serverVersion = patch.serverVersion.trim();
+  }
+  if (patch.machineIdentifier !== undefined) {
+    next.machineIdentifier = patch.machineIdentifier.trim();
+  }
+  if (Array.isArray(patch.enabledLibraryKeys)) {
+    next.enabledLibraryKeys = patch.enabledLibraryKeys.filter((k) => typeof k === 'string');
+  }
+  if (patch.dryRun !== undefined) {
+    next.dryRun = Boolean(patch.dryRun);
+  }
+  if (patch.demoMode !== undefined) {
+    next.demoMode = Boolean(patch.demoMode);
+    if (next.demoMode && !next.serverName) {
+      next.serverName = 'Demo Media Server';
+      next.serverVersion = '1.41.5-demo';
+    }
+  }
+
+  return saveSettings(next);
+}
+
+export function maskToken(token: string): string {
+  if (!token) return '';
+  if (token.length <= 4) return '••••';
+  return `••••${token.slice(-4)}`;
+}
+
+export function getPublicSettings(settings: AppSettingsStored = loadSettings()): AppSettingsPublic {
+  const hasToken = Boolean(settings.plexToken);
+  const configured = settings.demoMode || Boolean(settings.plexUrl && hasToken);
+
+  return {
+    configured,
+    plexUrl: settings.plexUrl,
+    hasToken,
+    tokenPreview: maskToken(settings.plexToken),
+    serverName: settings.demoMode ? 'Demo Media Server' : settings.serverName,
+    serverVersion: settings.demoMode ? '1.41.5-demo' : settings.serverVersion,
+    machineIdentifier: settings.demoMode ? 'demo-plexsweep-server' : settings.machineIdentifier,
+    enabledLibraryKeys: settings.enabledLibraryKeys,
+    dryRun: settings.dryRun,
+    demoMode: settings.demoMode,
+    clientId: settings.clientId,
+  };
+}
+
+export function loadAuditLog(): AuditEntry[] {
+  const auditPath = getAuditPath();
+  try {
+    if (fs.existsSync(auditPath)) {
+      const raw = fs.readFileSync(auditPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as AuditEntry[]) : [];
+    }
+  } catch (err) {
+    console.error('[config] Failed to read audit.json:', err);
+  }
+  return [];
+}
+
+export function appendAuditEntries(newEntries: AuditEntry[]): AuditEntry[] {
+  if (newEntries.length === 0) return loadAuditLog();
+  const existing = loadAuditLog();
+  const combined = [...newEntries, ...existing].slice(0, MAX_AUDIT_ENTRIES);
+  atomicWriteJson(getAuditPath(), combined, 0o600);
+  return combined;
+}
+
+export function clearAuditLog(): void {
+  atomicWriteJson(getAuditPath(), [], 0o600);
+}

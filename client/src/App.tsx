@@ -1,0 +1,210 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import type {
+  AppSettingsPublic,
+  DashboardStats,
+  DeleteResponse,
+  DuplicateGroup,
+} from '@shared/types';
+import { BulkActionBar } from './components/BulkActionBar';
+import { DeleteConfirmModal } from './components/DeleteConfirmModal';
+import { Layout, type NavTab } from './components/Layout';
+import { MediaDetailModal } from './components/MediaDetailModal';
+import { Onboarding } from './components/Onboarding';
+import { SelectionProvider, useSelection } from './context/SelectionContext';
+import { api } from './lib/api';
+import { Activity } from './pages/Activity';
+import { Dashboard } from './pages/Dashboard';
+import { Duplicates } from './pages/Duplicates';
+import { Library } from './pages/Library';
+import { Settings } from './pages/Settings';
+
+function PlexSweepShell() {
+  const { clear } = useSelection();
+  const [settings, setSettings] = useState<AppSettingsPublic | null>(null);
+  const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshNonce, setRefreshNonce] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [detailRatingKey, setDetailRatingKey] = useState<string | null>(null);
+
+  const loadOverview = useCallback(async () => {
+    try {
+      setError(null);
+      const s = await api.getSettings();
+      setSettings(s);
+      if (s.configured) {
+        const [dash, dup] = await Promise.all([api.getDashboard(), api.getDuplicates()]);
+        setStats(dash);
+        setDuplicateGroups(dup.groups);
+      } else {
+        setStats(null);
+        setDuplicateGroups([]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to load PlexSweep data.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    setError(null);
+    try {
+      await api.refreshLibrary();
+      await loadOverview();
+      setRefreshNonce((n) => n + 1);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to refresh Plex library.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleResetDemo = async () => {
+    setRefreshing(true);
+    try {
+      await api.resetDemo();
+      clear();
+      await loadOverview();
+      setRefreshNonce((n) => n + 1);
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const handleSettingsUpdated = async (next: AppSettingsPublic) => {
+    setSettings(next);
+    clear();
+    await loadOverview();
+    setRefreshNonce((n) => n + 1);
+  };
+
+  const handleDeleteCompleted = async (response: DeleteResponse) => {
+    if (!response.dryRun && response.succeeded > 0) {
+      await loadOverview();
+      setRefreshNonce((n) => n + 1);
+    } else {
+      // Reload dashboard/activity so dry-run entries appear
+      const dash = await api.getDashboard();
+      setStats(dash);
+      setRefreshNonce((n) => n + 1);
+    }
+  };
+
+  if (loading || !settings) {
+    return (
+      <div className="flex min-h-screen items-center justify-center gap-3 text-slate-400">
+        <Loader2 className="h-6 w-6 animate-spin text-indigo-400" />
+        <span>Starting PlexSweep...</span>
+      </div>
+    );
+  }
+
+  if (!settings.configured) {
+    return (
+      <Onboarding
+        onConfigured={async (next) => {
+          setActiveTab('dashboard');
+          await handleSettingsUpdated(next);
+        }}
+      />
+    );
+  }
+
+  return (
+    <Layout
+      activeTab={activeTab}
+      onNavigate={setActiveTab}
+      settings={settings}
+      duplicateCount={stats?.duplicateGroupCount ?? duplicateGroups.length}
+      globalSearch={globalSearch}
+      onGlobalSearchChange={setGlobalSearch}
+      onGlobalSearchSubmit={() => {
+        if (activeTab === 'dashboard' || activeTab === 'activity' || activeTab === 'settings') {
+          setActiveTab('movies');
+        }
+      }}
+      refreshing={refreshing}
+      onRefresh={handleRefresh}
+      onResetDemo={handleResetDemo}
+    >
+      {error && (
+        <div className="mb-5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {activeTab === 'dashboard' && stats && (
+        <Dashboard
+          stats={stats}
+          onNavigate={setActiveTab}
+          onOpenDetail={setDetailRatingKey}
+        />
+      )}
+
+      {activeTab === 'duplicates' && (
+        <Duplicates groups={duplicateGroups} globalSearch={globalSearch} />
+      )}
+
+      {activeTab === 'movies' && (
+        <Library
+          mediaType="movie"
+          globalSearch={globalSearch}
+          refreshNonce={refreshNonce}
+          onOpenDetail={setDetailRatingKey}
+        />
+      )}
+
+      {activeTab === 'shows' && (
+        <Library
+          mediaType="show"
+          globalSearch={globalSearch}
+          refreshNonce={refreshNonce}
+          onOpenDetail={setDetailRatingKey}
+        />
+      )}
+
+      {activeTab === 'activity' && <Activity refreshNonce={refreshNonce} />}
+
+      {activeTab === 'settings' && (
+        <Settings
+          settings={settings}
+          libraries={stats?.libraries || []}
+          onSettingsUpdated={handleSettingsUpdated}
+          onResetDemo={handleResetDemo}
+        />
+      )}
+
+      <BulkActionBar />
+      <DeleteConfirmModal
+        dryRun={settings.dryRun}
+        demoMode={settings.demoMode}
+        duplicateGroups={duplicateGroups}
+        onCompleted={handleDeleteCompleted}
+      />
+      <MediaDetailModal
+        ratingKey={detailRatingKey}
+        onClose={() => setDetailRatingKey(null)}
+      />
+    </Layout>
+  );
+}
+
+export default function App() {
+  return (
+    <SelectionProvider>
+      <PlexSweepShell />
+    </SelectionProvider>
+  );
+}

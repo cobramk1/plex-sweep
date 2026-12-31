@@ -1,0 +1,20 @@
+services:
+  plexsweep:
+    build: .
+    image: plexsweep:latest
+    container_name: plexsweep
+    ports:
+      - "5056:5056"
+    volumes:
+      - plexsweep_config:/app/config
+    environment:
+      - TZ=UTC
+      - PORT=5056
+      # Optional: pre-configure on first start (saved to /app/config/settings.json)
+      # - PLEX_URL=http://192.168.1.10:32400
+      # - PLEX_TOKEN=your-plex-token
+      # - DEMO_MODE=false
+    restart: unless-stopped
+
+volumes:
+  plexsweep_config:

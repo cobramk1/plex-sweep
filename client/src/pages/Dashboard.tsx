@@ -1,0 +1,327 @@
+import {
+  ArrowRight,
+  Copy,
+  Film,
+  HardDrive,
+  History,
+  Sparkles,
+  Trash2,
+  Tv,
+} from 'lucide-react';
+import type { DashboardStats, DeleteTarget } from '@shared/types';
+import type { NavTab } from '../components/Layout';
+import { targetKey, useSelection } from '../context/SelectionContext';
+import {
+  formatBytes,
+  formatTimestamp,
+  getArtworkUrl,
+  resolutionBadgeClasses,
+} from '../lib/format';
+
+interface DashboardProps {
+  stats: DashboardStats;
+  onNavigate: (tab: NavTab) => void;
+  onOpenDetail: (ratingKey: string) => void;
+}
+
+export function Dashboard({ stats, onNavigate, onOpenDetail }: DashboardProps) {
+  const { isSelected, toggle } = useSelection();
+
+  const statCards = [
+    {
+      label: 'Total Movies',
+      value: String(stats.totalMovies),
+      sub: `${stats.duplicateMovieGroups} duplicate group${stats.duplicateMovieGroups === 1 ? '' : 's'}`,
+      icon: Film,
+      color: 'text-indigo-300 bg-indigo-500/15 border-indigo-400/25',
+      onClick: () => onNavigate('movies'),
+    },
+    {
+      label: 'Total TV Shows',
+      value: String(stats.totalShows),
+      sub: `${stats.totalEpisodes} episodes indexed`,
+      icon: Tv,
+      color: 'text-purple-300 bg-purple-500/15 border-purple-400/25',
+      onClick: () => onNavigate('shows'),
+    },
+    {
+      label: 'Duplicate Groups',
+      value: String(stats.duplicateGroupCount),
+      sub: `${stats.duplicateFileCount} extra cop${stats.duplicateFileCount === 1 ? 'y' : 'ies'} found`,
+      icon: Copy,
+      color: 'text-amber-300 bg-amber-500/15 border-amber-400/25',
+      onClick: () => onNavigate('duplicates'),
+    },
+    {
+      label: 'Reclaimable Space',
+      value: formatBytes(stats.reclaimableBytes),
+      sub: `of ${formatBytes(stats.totalStorageBytes)} total`,
+      icon: HardDrive,
+      color: 'text-emerald-300 bg-emerald-500/15 border-emerald-400/25',
+      onClick: () => onNavigate('duplicates'),
+    },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+            Dashboard
+          </h1>
+          <p className="mt-1 text-sm text-slate-400">
+            Overview of {stats.serverName || 'your Plex server'} · Last scanned{' '}
+            {formatTimestamp(stats.lastScannedAt)}
+          </p>
+        </div>
+        {stats.totalReclaimedBytes > 0 && (
+          <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-200">
+            Total cleaned so far:{' '}
+            <strong className="text-emerald-300">
+              {formatBytes(stats.totalReclaimedBytes)}
+            </strong>
+          </div>
+        )}
+      </div>
+
+      {/* Stat Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {statCards.map((card) => {
+          const Icon = card.icon;
+          return (
+            <button
+              key={card.label}
+              onClick={card.onClick}
+              className="glass-panel group rounded-2xl p-5 text-left transition hover:border-indigo-500/40 hover:bg-slate-900/90"
+            >
+              <div className="flex items-start justify-between">
+                <div>
+                  <div className="text-xs font-medium text-slate-400">{card.label}</div>
+                  <div className="mt-2 text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
+                    {card.value}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-400">{card.sub}</div>
+                </div>
+                <div className={`flex h-11 w-11 items-center justify-center rounded-xl border ${card.color}`}>
+                  <Icon className="h-5 w-5" />
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Duplicates Callout */}
+      {stats.duplicateGroupCount > 0 && (
+        <div className="relative overflow-hidden rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-950/90 via-slate-900/90 to-purple-950/80 p-6 shadow-xl">
+          <div className="relative flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-400/35 px-3 py-0.5 text-xs font-bold text-amber-300">
+                <Sparkles className="h-3.5 w-3.5" />
+                Ready to Clean
+              </div>
+              <h2 className="text-xl font-bold text-white">
+                {stats.duplicateFileCount} duplicate file{stats.duplicateFileCount === 1 ? '' : 's'} using{' '}
+                <span className="text-emerald-300">{formatBytes(stats.reclaimableBytes)}</span>
+              </h2>
+              <p className="text-sm text-slate-300/90">
+                {stats.duplicateMovieGroups} movie group{stats.duplicateMovieGroups === 1 ? '' : 's'},{' '}
+                {stats.duplicateShowGroups} split show{stats.duplicateShowGroups === 1 ? '' : 's'}, and{' '}
+                {stats.duplicateEpisodeGroups} episode group{stats.duplicateEpisodeGroups === 1 ? '' : 's'} detected.
+              </p>
+            </div>
+            <button
+              onClick={() => onNavigate('duplicates')}
+              className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500"
+            >
+              Review Duplicates
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Libraries */}
+      <div className="space-y-3">
+        <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400">
+          Libraries
+        </h2>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {stats.libraries.map((lib) => {
+            const pct =
+              stats.totalStorageBytes > 0
+                ? Math.round((lib.totalSize / stats.totalStorageBytes) * 100)
+                : 0;
+            return (
+              <button
+                key={lib.key}
+                onClick={() => onNavigate(lib.type === 'movie' ? 'movies' : 'shows')}
+                className="glass-panel rounded-2xl p-5 text-left transition hover:border-indigo-500/40"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    {lib.type === 'movie' ? (
+                      <Film className="h-4 w-4 text-indigo-400" />
+                    ) : (
+                      <Tv className="h-4 w-4 text-purple-400" />
+                    )}
+                    <span className="font-bold text-white">{lib.title}</span>
+                  </div>
+                  <span className="text-xs font-semibold text-slate-400">
+                    {lib.itemCount} {lib.type === 'movie' ? 'movies' : 'shows'}
+                  </span>
+                </div>
+                <div className="mt-4 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-200">{formatBytes(lib.totalSize)}</span>
+                  <span className="text-slate-400">{pct}% of total</span>
+                </div>
+                <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full ${
+                      lib.type === 'movie'
+                        ? 'bg-gradient-to-r from-indigo-500 to-sky-400'
+                        : 'bg-gradient-to-r from-purple-500 to-pink-400'
+                    }`}
+                    style={{ width: `${Math.max(pct, 3)}%` }}
+                  />
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Largest Items + Recent Activity */}
+      <div className="grid gap-6 xl:grid-cols-5">
+        <div className="glass-panel rounded-2xl p-5 xl:col-span-3">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-base font-bold text-white">Largest Titles</h2>
+            <button
+              onClick={() => onNavigate('movies')}
+              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
+            >
+              Browse All →
+            </button>
+          </div>
+          <div className="divide-y divide-slate-800/70">
+            {stats.topLargestItems.map((item) => {
+              const target: DeleteTarget = {
+                kind: 'item',
+                ratingKey: item.ratingKey,
+                mediaType: item.type,
+                title: item.title,
+                subtitle: item.libraryTitle,
+                libraryTitle: item.libraryTitle,
+                filePath: item.media[0]?.filePath,
+                size: item.totalSize,
+                thumb: item.thumb,
+              };
+              const selected = isSelected(targetKey(target));
+              const poster = getArtworkUrl(item.thumb, 100, 150);
+
+              return (
+                <div
+                  key={item.ratingKey}
+                  className="flex items-center gap-3 py-2.5 group"
+                >
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggle(target)}
+                    className="h-4 w-4 rounded border-slate-600 bg-slate-900 accent-indigo-500"
+                    aria-label={`Select ${item.title}`}
+                  />
+                  <button
+                    onClick={() => onOpenDetail(item.ratingKey)}
+                    className="flex flex-1 items-center gap-3 min-w-0 text-left"
+                  >
+                    <div className="h-12 w-8 shrink-0 overflow-hidden rounded bg-slate-800">
+                      {poster && (
+                        <img src={poster} alt={item.title} className="h-full w-full object-cover" />
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-semibold text-white group-hover:text-indigo-300">
+                          {item.title}
+                        </span>
+                        {item.hasDuplicates && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                            DUP
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 text-xs text-slate-400">
+                        <span>{item.libraryTitle}</span>
+                        {item.year && <span>• {item.year}</span>}
+                        <span
+                          className={`rounded border px-1.5 text-[10px] font-bold ${resolutionBadgeClasses(
+                            item.highestResolution
+                          )}`}
+                        >
+                          {item.highestResolution}
+                        </span>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-sm font-bold text-slate-200">
+                      {formatBytes(item.totalSize)}
+                    </span>
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-5 xl:col-span-2">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-base font-bold text-white">Recent Activity</h2>
+            <button
+              onClick={() => onNavigate('activity')}
+              className="text-xs font-semibold text-indigo-400 hover:text-indigo-300"
+            >
+              View Log →
+            </button>
+          </div>
+          {stats.recentAudit.length === 0 ? (
+            <div className="flex h-48 flex-col items-center justify-center text-center text-slate-500">
+              <History className="h-8 w-8 mb-2 opacity-50" />
+              <p className="text-sm font-medium">No deletions yet</p>
+              <p className="text-xs mt-1">Cleaned duplicates and bulk deletions appear here.</p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/70">
+              {stats.recentAudit.map((entry) => (
+                <div key={entry.id} className="flex items-center gap-3 py-2.5">
+                  <div
+                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                      entry.status === 'error'
+                        ? 'bg-rose-500/15 text-rose-300'
+                        : entry.dryRun
+                          ? 'bg-amber-500/15 text-amber-300'
+                          : 'bg-emerald-500/15 text-emerald-300'
+                    }`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-xs font-semibold text-white">
+                      {entry.title}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {entry.dryRun ? 'Dry run · ' : ''}
+                      {formatTimestamp(entry.timestamp)}
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-xs font-semibold text-slate-300">
+                    {formatBytes(entry.size)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

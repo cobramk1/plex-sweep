@@ -1,0 +1,301 @@
+export type MediaType = 'movie' | 'show' | 'episode';
+
+export type DuplicateKeepRule =
+  | 'keep_best_quality'
+  | 'keep_largest'
+  | 'keep_smallest'
+  | 'keep_newest';
+
+export interface MediaPart {
+  id: string;
+  file: string;
+  size: number;
+  container?: string;
+}
+
+export interface MediaVersion {
+  id: string;
+  ratingKey: string;
+  videoResolution: string;
+  width?: number;
+  height?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  audioChannels?: number;
+  bitrate?: number;
+  container?: string;
+  duration?: number;
+  size: number;
+  filePath: string;
+  parts: MediaPart[];
+  addedAt?: number;
+  libraryKey: string;
+  libraryTitle: string;
+  itemTitle: string;
+  qualityScore: number;
+}
+
+export interface LibrarySection {
+  key: string;
+  title: string;
+  type: 'movie' | 'show';
+  itemCount: number;
+  totalSize: number;
+}
+
+export interface MediaItem {
+  ratingKey: string;
+  type: 'movie' | 'show';
+  title: string;
+  originalTitle?: string;
+  year?: number;
+  thumb?: string;
+  art?: string;
+  summary?: string;
+  rating?: number;
+  duration?: number;
+  addedAt?: number;
+  lastViewedAt?: number;
+  viewCount: number;
+  viewedLeafCount?: number;
+  leafCount?: number;
+  childCount?: number;
+  genres: string[];
+  guids: string[];
+  libraryKey: string;
+  libraryTitle: string;
+  totalSize: number;
+  highestResolution: string;
+  mediaCount: number;
+  hasDuplicates: boolean;
+  duplicateEpisodeCount?: number;
+  media: MediaVersion[];
+}
+
+export interface EpisodeItem {
+  ratingKey: string;
+  showRatingKey: string;
+  showTitle: string;
+  showYear?: number;
+  showThumb?: string;
+  seasonRatingKey?: string;
+  seasonNumber: number;
+  episodeNumber: number;
+  title: string;
+  summary?: string;
+  thumb?: string;
+  duration?: number;
+  addedAt?: number;
+  viewCount: number;
+  libraryKey: string;
+  libraryTitle: string;
+  totalSize: number;
+  highestResolution: string;
+  hasDuplicates: boolean;
+  guids: string[];
+  media: MediaVersion[];
+}
+
+export interface SeasonGroup {
+  seasonNumber: number;
+  title: string;
+  episodeCount: number;
+  totalSize: number;
+  duplicateCount: number;
+  episodes: EpisodeItem[];
+}
+
+export interface MediaItemDetail extends MediaItem {
+  seasons?: SeasonGroup[];
+  duplicateGroups?: DuplicateGroup[];
+}
+
+export interface DuplicateEntry {
+  id: string;
+  kind: 'media' | 'item';
+  ratingKey: string;
+  mediaId?: string;
+  mediaType: MediaType;
+  title: string;
+  subtitle?: string;
+  year?: number;
+  thumb?: string;
+  libraryKey: string;
+  libraryTitle: string;
+  filePath: string;
+  size: number;
+  videoResolution: string;
+  videoCodec?: string;
+  audioCodec?: string;
+  audioChannels?: number;
+  bitrate?: number;
+  container?: string;
+  addedAt?: number;
+  qualityScore: number;
+  isRecommendedKeep: boolean;
+}
+
+export interface DuplicateGroup {
+  groupId: string;
+  kind: 'multi-version' | 'split-item';
+  mediaType: MediaType;
+  title: string;
+  showTitle?: string;
+  seasonNumber?: number;
+  episodeNumber?: number;
+  year?: number;
+  thumb?: string;
+  reason: string;
+  entries: DuplicateEntry[];
+  totalSize: number;
+  reclaimableSize: number;
+}
+
+export interface DeleteTarget {
+  kind: 'media' | 'item';
+  ratingKey: string;
+  mediaId?: string;
+  mediaType: MediaType;
+  title: string;
+  subtitle?: string;
+  libraryTitle: string;
+  filePath?: string;
+  size: number;
+  thumb?: string;
+  groupId?: string;
+}
+
+export interface DeleteResultItem {
+  target: DeleteTarget;
+  success: boolean;
+  dryRun: boolean;
+  freedBytes: number;
+  error?: string;
+}
+
+export interface DeleteResponse {
+  dryRun: boolean;
+  requested: number;
+  succeeded: number;
+  failed: number;
+  freedBytes: number;
+  results: DeleteResultItem[];
+}
+
+export interface AuditEntry {
+  id: string;
+  timestamp: string;
+  dryRun: boolean;
+  kind: 'media' | 'item';
+  mediaType: MediaType;
+  ratingKey: string;
+  mediaId?: string;
+  title: string;
+  subtitle?: string;
+  libraryTitle: string;
+  filePath?: string;
+  size: number;
+  status: 'success' | 'error';
+  error?: string;
+}
+
+export interface AppSettingsPublic {
+  configured: boolean;
+  plexUrl: string;
+  hasToken: boolean;
+  tokenPreview: string;
+  serverName: string;
+  serverVersion: string;
+  machineIdentifier: string;
+  enabledLibraryKeys: string[];
+  dryRun: boolean;
+  demoMode: boolean;
+  clientId: string;
+}
+
+export interface AppSettingsUpdate {
+  plexUrl?: string;
+  plexToken?: string;
+  clearToken?: boolean;
+  serverName?: string;
+  serverVersion?: string;
+  machineIdentifier?: string;
+  enabledLibraryKeys?: string[];
+  dryRun?: boolean;
+  demoMode?: boolean;
+}
+
+export interface PlexConnectionCandidate {
+  uri: string;
+  local: boolean;
+  relay: boolean;
+  protocol: string;
+}
+
+export interface PlexServerResource {
+  name: string;
+  clientIdentifier: string;
+  productVersion: string;
+  owned: boolean;
+  connections: PlexConnectionCandidate[];
+}
+
+export interface PlexTestResult {
+  ok: boolean;
+  serverName: string;
+  version: string;
+  machineIdentifier: string;
+  libraries: LibrarySection[];
+  error?: string;
+}
+
+export interface DashboardStats {
+  configured: boolean;
+  demoMode: boolean;
+  dryRun: boolean;
+  serverName: string;
+  totalMovies: number;
+  totalShows: number;
+  totalEpisodes: number;
+  totalStorageBytes: number;
+  duplicateMovieGroups: number;
+  duplicateShowGroups: number;
+  duplicateEpisodeGroups: number;
+  duplicateGroupCount: number;
+  duplicateFileCount: number;
+  reclaimableBytes: number;
+  totalReclaimedBytes: number;
+  libraries: LibrarySection[];
+  topLargestItems: MediaItem[];
+  recentAudit: AuditEntry[];
+  lastScannedAt: string;
+}
+
+export interface LibraryFacets {
+  resolutions: string[];
+  genres: string[];
+  libraries: LibrarySection[];
+}
+
+export interface LibraryItemsResponse {
+  items: MediaItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  facets: LibraryFacets;
+}
+
+export interface DuplicatesResponse {
+  groups: DuplicateGroup[];
+  totalGroups: number;
+  totalFiles: number;
+  totalReclaimableBytes: number;
+  counts: {
+    all: number;
+    movie: number;
+    show: number;
+    episode: number;
+  };
+  libraries: LibrarySection[];
+}

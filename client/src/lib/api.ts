@@ -1,0 +1,109 @@
+import type {
+  AppSettingsPublic,
+  AppSettingsUpdate,
+  AuditEntry,
+  DashboardStats,
+  DeleteResponse,
+  DeleteTarget,
+  DuplicatesResponse,
+  LibraryItemsResponse,
+  MediaItemDetail,
+  PlexServerResource,
+  PlexTestResult,
+} from '@shared/types';
+
+async function requestJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options?.headers || {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  getSettings: () => requestJson<AppSettingsPublic>('/api/settings'),
+  updateSettings: (patch: AppSettingsUpdate) =>
+    requestJson<AppSettingsPublic>('/api/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  testPlex: (plexUrl: string, plexToken?: string) =>
+    fetch('/api/plex/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plexUrl, plexToken }),
+    }).then((r) => r.json() as Promise<PlexTestResult>),
+  createOAuthPin: () =>
+    requestJson<{ id: number; code: string; authUrl: string }>('/api/plex/auth/pin', {
+      method: 'POST',
+    }),
+  checkOAuthPin: (pinId: number) =>
+    requestJson<{
+      authenticated: boolean;
+      servers: PlexServerResource[];
+      settings: AppSettingsPublic;
+    }>(`/api/plex/auth/pin/${pinId}`),
+  getDashboard: () => requestJson<DashboardStats>('/api/dashboard'),
+  getLibraryItems: (params: {
+    type: 'movie' | 'show';
+    search?: string;
+    libraryKey?: string;
+    resolution?: string;
+    watched?: string;
+    duplicatesOnly?: boolean;
+    genre?: string;
+    sort?: string;
+    order?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set('type', params.type);
+    if (params.search) qs.set('search', params.search);
+    if (params.libraryKey && params.libraryKey !== 'all') qs.set('libraryKey', params.libraryKey);
+    if (params.resolution && params.resolution !== 'all') qs.set('resolution', params.resolution);
+    if (params.watched && params.watched !== 'all') qs.set('watched', params.watched);
+    if (params.duplicatesOnly) qs.set('duplicatesOnly', 'true');
+    if (params.genre && params.genre !== 'all') qs.set('genre', params.genre);
+    if (params.sort) qs.set('sort', params.sort);
+    if (params.order) qs.set('order', params.order);
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
+    return requestJson<LibraryItemsResponse>(`/api/library/items?${qs.toString()}`);
+  },
+  getItemDetail: (ratingKey: string) =>
+    requestJson<MediaItemDetail>(`/api/library/items/${encodeURIComponent(ratingKey)}`),
+  refreshLibrary: () =>
+    requestJson<{
+      ok: boolean;
+      scannedAt: string;
+      movies: number;
+      shows: number;
+      duplicateGroups: number;
+    }>('/api/library/refresh', { method: 'POST' }),
+  getDuplicates: (params?: { type?: string; libraryKey?: string; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.type && params.type !== 'all') qs.set('type', params.type);
+    if (params?.libraryKey && params.libraryKey !== 'all') qs.set('libraryKey', params.libraryKey);
+    if (params?.search) qs.set('search', params.search);
+    const query = qs.toString();
+    return requestJson<DuplicatesResponse>(`/api/duplicates${query ? `?${query}` : ''}`);
+  },
+  deleteTargets: (targets: DeleteTarget[], dryRun?: boolean) =>
+    requestJson<DeleteResponse>('/api/delete', {
+      method: 'POST',
+      body: JSON.stringify({ targets, dryRun }),
+    }),
+  getAudit: () =>
+    requestJson<{ entries: AuditEntry[]; totalReclaimedBytes: number }>('/api/audit'),
+  clearAudit: () => requestJson<{ ok: boolean }>('/api/audit', { method: 'DELETE' }),
+  resetDemo: () => requestJson<{ ok: boolean }>('/api/demo/reset', { method: 'POST' }),
+};

@@ -1,0 +1,132 @@
+# PlexSweep
+
+**PlexSweep** is a Seerr-inspired Dockerized web application for managing your Plex Media Server library, detecting duplicate movies and TV shows, and bulk-deleting selected titles or redundant files safely.
+
+## Features
+
+- **Duplicate Detection**
+  - **Movies**: Detects both merged **multi-version** files (e.g. 4K + 1080p under one entry) and **split/unmerged** duplicate entries (same TMDB/IMDB/TVDB ID or matching title & year, including across separate libraries).
+  - **TV Shows & Episodes**: Detects split duplicate TV show entries as well as duplicate episode files across seasons.
+  - **Smart Auto-Select Rules**: One-click selection for *Keep Best Quality*, *Keep Largest*, *Keep Smallest*, or *Keep Newest* — always preserving at least one copy per group.
+- **Multi-Select Bulk Delete**
+  - Seerr-style **2:3 poster grid** and **detailed table view** for both Movies and TV Shows.
+  - Filter by library, resolution, watched status, genre, or duplicates-only, and sort by title, year, size, date added, or rating.
+  - Checkboxes, **Select Mode**, **Select Page**, and **Shift+Click** range selection.
+  - TV show detail modal lets you delete an entire show, individual episodes, or specific duplicate episode files.
+  - Floating bottom bulk action bar + confirmation modal with full file paths, total space to reclaim, all-copies warning, and live deletion summary.
+- **Safety & Auditability**
+  - **Dry Run Mode** simulates deletions and logs what would be removed without touching Plex files.
+  - Persistent **Activity Log** tracking deleted items, reclaimed space, and any Plex API errors.
+  - **Demo Mode** built in so you can test every feature immediately without connecting a live Plex server.
+  - Plex token is stored server-side in `/app/config/settings.json` (mode `0600`) and masked in API responses.
+
+## Deploy with GitHub + Portainer
+
+### 1. Push this project to a new GitHub repository
+
+Create an empty repository on GitHub (for example, `plex-sweep`), then run:
+
+```bash
+cd /Users/liamsumpton/.gemini/antigravity/scratch/plex-sweep
+git init -b main
+git config user.name "Your Name"
+git config user.email "you@example.com"
+git add .
+git commit -m "Initial PlexSweep release"
+git remote add origin https://github.com/cobramk1/plex-sweep.git
+git push -u origin main
+```
+
+Once pushed, the included GitHub Actions workflow (`.github/workflows/docker-publish.yml`) automatically builds and publishes a multi-arch (`amd64` + `arm64`) image to:
+
+```text
+ghcr.io/cobramk1/plex-sweep:latest
+```
+
+### 2. Deploy in Portainer
+
+#### Option A: Stacks → Repository (builds directly on your server)
+1. In **Portainer**, open **Stacks** → **+ Add stack**.
+2. Choose **Repository**.
+3. Set **Name** to `plexsweep`, **Repository URL** to `https://github.com/cobramk1/plex-sweep.git`, **Reference** to `refs/heads/main`, and **Compose path** to `docker-compose.yml`.
+4. (Optional) Enable **Authentication** with a GitHub personal access token if your repo is private.
+5. Click **Deploy the stack**.
+
+#### Option B: Stacks → Web editor (uses the pre-built GHCR image)
+1. In **Portainer**, open **Stacks** → **+ Add stack**.
+2. Choose **Web editor**, name it `plexsweep`, and paste:
+
+```yaml
+services:
+  plexsweep:
+    image: ghcr.io/cobramk1/plex-sweep:latest
+    container_name: plexsweep
+    ports:
+      - "5056:5056"
+    volumes:
+      - plexsweep_config:/app/config
+    environment:
+      - TZ=UTC
+      - PORT=5056
+    restart: unless-stopped
+
+volumes:
+  plexsweep_config:
+```
+
+3. If the repository is **private**, either make the GHCR package public under GitHub **Packages → Package settings**, or add `ghcr.io` credentials under Portainer **Registries** using a GitHub Personal Access Token with `read:packages`.
+4. Click **Deploy the stack**, then open `http://<your-server-ip>:5056`.
+
+## Quick Start (Docker Compose)
+
+```bash
+git clone <your-repo-url> plex-sweep
+cd plex-sweep
+docker compose up -d --build
+```
+
+Open **http://localhost:5056** in your browser (port `5056` is used by default so it runs cleanly alongside Seerr on `5055`).
+
+> **Note:** On first launch you can:
+> 1. **Sign in with Plex** (OAuth PIN flow) and pick your server,
+> 2. **Connect Manually** with your Plex Server URL and `X-Plex-Token`, or
+> 3. **Launch Demo Library** to preview everything with realistic sample movies and TV shows.
+
+## Plex Requirement: Enable Media Deletion
+
+For PlexSweep to delete files from disk, enable media deletion inside Plex:
+
+1. Open **Plex Web** → **Settings** → **Library**.
+2. Check **Allow media deletion**.
+3. Save changes.
+
+Without this setting, Plex returns `403 Forbidden` on delete requests (which PlexSweep clearly reports in the summary modal).
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `5056` | HTTP port for the web UI and API |
+| `CONFIG_DIR` | `/app/config` (`./config` locally) | Directory for persistent `settings.json` and `audit.json` |
+| `TZ` | `UTC` | Container timezone |
+| `PLEX_URL` | — | Optional initial Plex server URL (used on first boot only) |
+| `PLEX_TOKEN` | — | Optional initial `X-Plex-Token` (used on first boot only) |
+| `DEMO_MODE` | `false` | Optional `true` to start in Demo Mode on first boot |
+
+## Local Development
+
+```bash
+npm install
+npm run dev      # Starts API server (:5056) + Vite dev server (:5173)
+npm run typecheck
+npm test
+npm run build
+npm start        # Serves production build from dist/ on :5056
+```
+
+## Finding Your `X-Plex-Token`
+
+If you prefer manual setup over the built-in Plex OAuth sign-in:
+1. Open any movie or episode in Plex Web.
+2. Click `...` → **Get Info** → **View XML**.
+3. Copy the value of `X-Plex-Token=...` from the URL query string.

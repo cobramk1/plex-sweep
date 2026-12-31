@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import type { Server } from 'http';
+import os from 'os';
+import path from 'path';
+import { after, before, describe, it } from 'node:test';
+import { createApp } from '../app';
+import { resetDemoStore } from '../demoData';
+import { invalidateCache } from '../service';
+
+let server: Server;
+let baseUrl: string;
+let tempConfigDir: string;
+
+before(async () => {
+  tempConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plexsweep-test-'));
+  process.env.CONFIG_DIR = tempConfigDir;
+  resetDemoStore();
+  invalidateCache();
+
+  const app = createApp();
+  await new Promise<void>((resolve) => {
+    server = app.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      if (addr && typeof addr === 'object') {
+        baseUrl = `http://127.0.0.1:${addr.port}`;
+      }
+      resolve();
+    });
+  });
+});
+
+after(async () => {
+  if (server) {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+  if (tempConfigDir) {
+    fs.rmSync(tempConfigDir, { recursive: true, force: true });
+  }
+});
+
+describe('PlexSweep API', () => {
+  it('GET /api/health returns ok and unconfigured initially', async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as { status: string; configured: boolean };
+    assert.equal(body.status, 'ok');
+    assert.equal(body.configured, false);
+  });
+
+  it('masks plexToken in settings responses and enables Demo Mode', async () => {
+    const res = await fetch(`${baseUrl}/api/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        plexToken: 'super-secret-plex-token-9876',
+        demoMode: true,
+      }),
+    });
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.configured, true);
+    assert.equal(body.demoMode, true);
+    assert.equal(body.hasToken, true);
+    assert.equal(body.tokenPreview, '••••9876');
+    assert.equal('plexToken' in body, false);
+    assert.ok(!JSON.stringify(body).includes('super-secret-plex-token'));
+  });
+
+  it('filters movies and shows via GET /api/library/items', async () => {
+    const moviesRes = await fetch(`${baseUrl}/api/library/items?type=movie&duplicatesOnly=true`);
+    assert.equal(moviesRes.status, 200);
+    const moviesData = (await moviesRes.json()) as { items: Array<{ title: string }>; total: number };
+    assert.ok(moviesData.total >= 5, 'Should return duplicate movies in demo store');
+
+    const showsRes = await fetch(`${baseUrl}/api/library/items?type=show&search=severance`);
+    assert.equal(showsRes.status, 200);
+    const showsData = (await showsRes.json()) as { items: Array<{ title: string }>; total: number };
+    assert.equal(showsData.total, 1);
+    assert.equal(showsData.items[0].title, 'Severance');
+  });
+
+  it('GET /api/duplicates detects movie, show, and episode duplicates', async () => {
+    const res = await fetch(`${baseUrl}/api/duplicates`);
+    assert.equal(res.status, 200);
+    const data = (await res.json()) as {
+      counts: { all: number; movie: number; show: number; episode: number };
+      totalReclaimableBytes: number;
+    };
+    assert.ok(data.counts.movie >= 5);
+    assert.ok(data.counts.show >= 1);
+    assert.ok(data.counts.episode >= 3);
+    assert.ok(data.totalReclaimableBytes > 0);
+  });
+
+  it('POST /api/delete supports dryRun without mutating library, then real bulk delete', async () => {
+    const dupBefore = (await (await fetch(`${baseUrl}/api/duplicates`)).json()) as {
+      groups: Array<{
+        groupId: string;
+        entries: Array<{
+          kind: 'media' | 'item';
+          ratingKey: string;
+          mediaId?: string;
+          mediaType: 'movie' | 'show' | 'episode';
+          title: string;
+          libraryTitle: string;
+          filePath: string;
+          size: number;
+          isRecommendedKeep: boolean;
+        }>;
+      }>;
+    };
+
+    const movieGroup = dupBefore.groups.find((g) => g.entries[0].mediaType === 'movie')!;
+    const redundantCopy = movieGroup.entries.find((e) => !e.isRecommendedKeep)!;
+
+    // 1. Dry run
+    const dryRes = await fetch(`${baseUrl}/api/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dryRun: true,
+        targets: [
+          {
+            kind: redundantCopy.kind,
+            ratingKey: redundantCopy.ratingKey,
+            mediaId: redundantCopy.mediaId,
+            mediaType: redundantCopy.mediaType,
+            title: redundantCopy.title,
+            libraryTitle: redundantCopy.libraryTitle,
+            filePath: redundantCopy.filePath,
+            size: redundantCopy.size,
+          },
+        ],
+      }),
+    });
+    assert.equal(dryRes.status, 200);
+    const dryData = (await dryRes.json()) as { dryRun: boolean; succeeded: number; failed: number };
+    assert.equal(dryData.dryRun, true);
+    assert.equal(dryData.succeeded, 1);
+    assert.equal(dryData.failed, 0);
+
+    // 2. Real bulk delete: redundant duplicate copy + a whole movie + a whole show
+    const moviesBefore = (await (await fetch(`${baseUrl}/api/library/items?type=movie`)).json()) as {
+      total: number;
+    };
+    const showsBefore = (await (await fetch(`${baseUrl}/api/library/items?type=show`)).json()) as {
+      total: number;
+    };
+
+    const realRes = await fetch(`${baseUrl}/api/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dryRun: false,
+        targets: [
+          {
+            kind: redundantCopy.kind,
+            ratingKey: redundantCopy.ratingKey,
+            mediaId: redundantCopy.mediaId,
+            mediaType: redundantCopy.mediaType,
+            title: redundantCopy.title,
+            libraryTitle: redundantCopy.libraryTitle,
+            filePath: redundantCopy.filePath,
+            size: redundantCopy.size,
+          },
+          {
+            kind: 'item',
+            ratingKey: 'm-112',
+            mediaType: 'movie',
+            title: 'Ex Machina',
+            libraryTitle: 'Movies',
+            size: 3000000000,
+          },
+          {
+            kind: 'item',
+            ratingKey: 's-206',
+            mediaType: 'show',
+            title: 'Silo',
+            libraryTitle: 'TV Shows',
+            size: 15000000000,
+          },
+        ],
+      }),
+    });
+    assert.equal(realRes.status, 200);
+    const realData = (await realRes.json()) as { dryRun: boolean; succeeded: number; failed: number };
+    assert.equal(realData.dryRun, false);
+    assert.equal(realData.succeeded, 3);
+    assert.equal(realData.failed, 0);
+
+    const moviesAfter = (await (await fetch(`${baseUrl}/api/library/items?type=movie`)).json()) as {
+      total: number;
+    };
+    const showsAfter = (await (await fetch(`${baseUrl}/api/library/items?type=show`)).json()) as {
+      total: number;
+    };
+    assert.equal(moviesAfter.total, moviesBefore.total - 1);
+    assert.equal(showsAfter.total, showsBefore.total - 1);
+
+    const auditRes = await fetch(`${baseUrl}/api/audit`);
+    const auditData = (await auditRes.json()) as { entries: Array<{ dryRun: boolean }> };
+    assert.equal(auditData.entries.length, 4);
+    assert.equal(auditData.entries.filter((e) => e.dryRun).length, 1);
+  });
+
+  it('rejects SSRF attempts on GET /api/plex/image', async () => {
+    const badPaths = [
+      'http://evil.example/image.jpg',
+      'https://169.254.169.254/latest/meta-data/',
+      '//evil.example/image.jpg',
+      '/library/../../etc/passwd',
+      '/etc/passwd',
+    ];
+
+    for (const p of badPaths) {
+      const res = await fetch(`${baseUrl}/api/plex/image?path=${encodeURIComponent(p)}`);
+      assert.equal(res.status, 400, `Expected 400 for SSRF path: ${p}`);
+    }
+  });
+});

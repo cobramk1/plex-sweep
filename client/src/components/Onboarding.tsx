@@ -1,0 +1,290 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  FlaskConical,
+  KeyRound,
+  Loader2,
+  Server,
+  Sparkles,
+} from 'lucide-react';
+import type { AppSettingsPublic, PlexServerResource } from '@shared/types';
+import { api } from '../lib/api';
+
+interface OnboardingProps {
+  onConfigured: (settings: AppSettingsPublic) => void;
+}
+
+export function Onboarding({ onConfigured }: OnboardingProps) {
+  const [plexUrl, setPlexUrl] = useState('http://localhost:32400');
+  const [plexToken, setPlexToken] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [savingDemo, setSavingDemo] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const [oauthPinId, setOauthPinId] = useState<number | null>(null);
+  const [oauthServers, setOauthServers] = useState<PlexServerResource[]>([]);
+  const [oauthPolling, setOauthPolling] = useState(false);
+  const pollRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current) window.clearInterval(pollRef.current);
+    };
+  }, []);
+
+  const handleStartOAuth = async () => {
+    setError(null);
+    try {
+      const pin = await api.createOAuthPin();
+      setOauthPinId(pin.id);
+      setOauthPolling(true);
+      window.open(pin.authUrl, '_blank', 'noopener,noreferrer,width=600,height=720');
+
+      if (pollRef.current) window.clearInterval(pollRef.current);
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const check = await api.checkOAuthPin(pin.id);
+          if (check.authenticated) {
+            if (pollRef.current) window.clearInterval(pollRef.current);
+            setOauthPolling(false);
+            setOauthServers(check.servers);
+            if (check.servers.length === 0) {
+              setError('Signed in with Plex, but no owned servers were returned. Enter your server URL manually below.');
+            }
+          }
+        } catch {
+          // Keep polling quietly while user finishes login
+        }
+      }, 2500);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start Plex sign-in.');
+      setOauthPolling(false);
+    }
+  };
+
+  const handleSelectServer = async (server: PlexServerResource, uri: string) => {
+    setTesting(true);
+    setError(null);
+    try {
+      const test = await api.testPlex(uri);
+      if (!test.ok) {
+        setError(test.error || 'Could not reach that server connection URL.');
+        return;
+      }
+      const updated = await api.updateSettings({
+        plexUrl: uri,
+        serverName: test.serverName,
+        serverVersion: test.version,
+        machineIdentifier: test.machineIdentifier,
+        demoMode: false,
+      });
+      onConfigured(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to connect to selected server.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleManualConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTesting(true);
+    setError(null);
+    try {
+      const test = await api.testPlex(plexUrl, plexToken);
+      if (!test.ok) {
+        setError(test.error || 'Connection test failed.');
+        return;
+      }
+      const updated = await api.updateSettings({
+        plexUrl,
+        plexToken,
+        serverName: test.serverName,
+        serverVersion: test.version,
+        machineIdentifier: test.machineIdentifier,
+        demoMode: false,
+      });
+      onConfigured(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to connect to Plex.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleDemoMode = async () => {
+    setSavingDemo(true);
+    setError(null);
+    try {
+      const updated = await api.updateSettings({ demoMode: true });
+      onConfigured(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not enable Demo Mode.');
+    } finally {
+      setSavingDemo(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex items-center justify-center p-4 sm:p-8">
+      <div className="w-full max-w-4xl space-y-8">
+        <div className="text-center space-y-3">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-br from-indigo-500 to-purple-600 shadow-2xl shadow-indigo-500/30">
+            <Sparkles className="h-8 w-8 text-white" />
+          </div>
+          <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
+            Welcome to Plex<span className="text-indigo-400">Sweep</span>
+          </h1>
+          <p className="mx-auto max-w-xl text-sm sm:text-base text-slate-400">
+            A Seerr-style dashboard to spot duplicate movies, TV shows, and episodes across your Plex libraries — and safely bulk-delete them with one click.
+          </p>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-rose-500/40 bg-rose-500/15 px-4 py-3 text-sm text-rose-200">
+            {error}
+          </div>
+        )}
+
+        <div className="grid gap-5 md:grid-cols-3">
+          {/* Option 1: Plex OAuth */}
+          <div className="glass-panel flex flex-col rounded-2xl p-6 space-y-4">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300 border border-amber-400/25">
+              <KeyRound className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-white">Sign in with Plex</h2>
+              <p className="mt-1 text-xs text-slate-400 leading-relaxed">
+                Authenticate via Plex OAuth and automatically pick your Plex Media Server.
+              </p>
+            </div>
+            <div className="flex-1 space-y-2">
+              {oauthServers.map((server) => (
+                <div
+                  key={server.clientIdentifier}
+                  className="rounded-xl border border-slate-700/70 bg-slate-900/70 p-2.5 space-y-1.5"
+                >
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {server.name}
+                  </div>
+                  {server.connections.slice(0, 3).map((conn) => (
+                    <button
+                      key={conn.uri}
+                      disabled={testing}
+                      onClick={() => handleSelectServer(server, conn.uri)}
+                      className="block w-full truncate rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-left text-[11px] font-mono text-slate-200 hover:border-indigo-500 hover:bg-slate-700"
+                    >
+                      {conn.uri} {conn.local ? '(local)' : conn.relay ? '(relay)' : ''}
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </div>
+            <button
+              onClick={handleStartOAuth}
+              disabled={oauthPolling}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-bold text-slate-950 transition hover:bg-amber-400 disabled:opacity-60"
+            >
+              {oauthPolling ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Waiting for Plex (#{oauthPinId})...
+                </>
+              ) : (
+                <>
+                  <ExternalLink className="h-4 w-4" />
+                  Sign in with Plex
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Option 2: Manual URL + Token */}
+          <form onSubmit={handleManualConnect} className="glass-panel flex flex-col rounded-2xl p-6 space-y-4">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-300 border border-indigo-400/25">
+              <Server className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-white">Connect Manually</h2>
+              <p className="mt-1 text-xs text-slate-400 leading-relaxed">
+                Enter your Plex server URL and <code className="text-indigo-300">X-Plex-Token</code>.
+              </p>
+            </div>
+            <div className="flex-1 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">Server URL</label>
+                <input
+                  type="text"
+                  value={plexUrl}
+                  onChange={(e) => setPlexUrl(e.target.value)}
+                  placeholder="http://192.168.1.10:32400"
+                  required
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">X-Plex-Token</label>
+                <input
+                  type="password"
+                  value={plexToken}
+                  onChange={(e) => setPlexToken(e.target.value)}
+                  placeholder="Paste your token"
+                  required
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                />
+              </div>
+            </div>
+            <button
+              type="submit"
+              disabled={testing}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-indigo-500 disabled:opacity-60"
+            >
+              {testing ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Testing...
+                </>
+              ) : (
+                'Test & Connect'
+              )}
+            </button>
+          </form>
+
+          {/* Option 3: Demo Mode */}
+          <div className="glass-panel flex flex-col rounded-2xl p-6 space-y-4">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+              <FlaskConical className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-lg font-bold text-white">Try Demo Mode</h2>
+              <p className="mt-1 text-xs text-slate-400 leading-relaxed">
+                Explore PlexSweep instantly with a realistic sample library containing duplicate 4K/1080p movies, split entries, and TV episodes.
+              </p>
+            </div>
+            <div className="flex-1 rounded-xl border border-slate-800 bg-slate-900/60 p-3 text-xs text-slate-400 space-y-1">
+              <div>• 13 sample movies (multi-version &amp; split)</div>
+              <div>• 7 TV shows with duplicate episodes</div>
+              <div>• Full bulk-delete &amp; activity log preview</div>
+            </div>
+            <button
+              onClick={handleDemoMode}
+              disabled={savingDemo}
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-emerald-500 disabled:opacity-60"
+            >
+              {savingDemo ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Starting Demo...
+                </>
+              ) : (
+                'Launch Demo Library'
+              )}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
