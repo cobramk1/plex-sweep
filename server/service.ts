@@ -460,7 +460,7 @@ export async function getDashboardStats(): Promise<DashboardStats> {
     .sort((a, b) => b.totalSize - a.totalSize)
     .slice(0, 8);
 
-  const playbackIssues = mergeIssuesWithSnapshot(snap, getJob().issues);
+  const playbackIssues = mergeIssuesWithSnapshot(snap, getJob().issues, getJob().dismissedKeys);
   const unplayableCount = playbackIssues.filter((i) => i.severity === 'unplayable').length;
 
   return {
@@ -988,7 +988,12 @@ function getJob(): PlaybackCheckStatus {
       unplayableCount: 0,
       warningCount: 0,
       issues: [],
+      dismissedKeys: [],
+      dismissedCount: 0,
     };
+  }
+  if (!Array.isArray(playbackJob.dismissedKeys)) {
+    playbackJob.dismissedKeys = [];
   }
   return playbackJob;
 }
@@ -999,10 +1004,12 @@ function issueTargetKey(issue: Pick<PlaybackIssue, 'kind' | 'ratingKey' | 'media
 
 function mergeIssuesWithSnapshot(
   snap: LibrarySnapshot,
-  persistedDeepIssues: PlaybackIssue[]
+  persistedDeepIssues: PlaybackIssue[],
+  dismissedKeys?: string[]
 ): PlaybackIssue[] {
   const validRatingKeys = new Set<string>();
   const validMediaKeys = new Set<string>();
+  const dismissed = new Set(dismissedKeys || []);
 
   for (const m of snap.movies) {
     validRatingKeys.add(m.ratingKey);
@@ -1036,10 +1043,12 @@ function mergeIssuesWithSnapshot(
     }
   }
 
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.severity !== b.severity) return a.severity === 'unplayable' ? -1 : 1;
-    return b.size - a.size || a.title.localeCompare(b.title);
-  });
+  return Array.from(map.values())
+    .filter((issue) => !dismissed.has(issueTargetKey(issue)))
+    .sort((a, b) => {
+      if (a.severity !== b.severity) return a.severity === 'unplayable' ? -1 : 1;
+      return b.size - a.size || a.title.localeCompare(b.title);
+    });
 }
 
 function buildPublicStatus(job: PlaybackCheckStatus, issues: PlaybackIssue[]): PlaybackCheckStatus {
@@ -1049,6 +1058,7 @@ function buildPublicStatus(job: PlaybackCheckStatus, issues: PlaybackIssue[]): P
     ...job,
     unplayableCount,
     warningCount,
+    dismissedCount: (job.dismissedKeys || []).length,
     issues,
   };
 }
@@ -1061,14 +1071,18 @@ export async function getPlaybackCheckStatus(): Promise<PlaybackCheckStatus> {
   }
   const sig = settingsSignature(settings);
   if (cachedSnapshot && cachedSnapshot.settingsSignature === sig) {
-    const merged = mergeIssuesWithSnapshot(cachedSnapshot, job.issues);
+    const merged = mergeIssuesWithSnapshot(cachedSnapshot, job.issues, job.dismissedKeys);
     return buildPublicStatus(job, merged);
   }
   if (job.running) {
-    return buildPublicStatus(job, job.issues);
+    const dismissed = new Set(job.dismissedKeys || []);
+    return buildPublicStatus(
+      job,
+      job.issues.filter((i) => !dismissed.has(issueTargetKey(i)))
+    );
   }
   const snap = await getSnapshot();
-  const merged = mergeIssuesWithSnapshot(snap, job.issues);
+  const merged = mergeIssuesWithSnapshot(snap, job.issues, job.dismissedKeys);
   return buildPublicStatus(job, merged);
 }
 
@@ -1357,6 +1371,8 @@ export async function startPlaybackCheck(options?: {
     cancelled: false,
     lastError: undefined,
     issues: [],
+    dismissedKeys: [...(current.dismissedKeys || [])],
+    dismissedCount: (current.dismissedKeys || []).length,
   };
   playbackJob = job;
 
@@ -1440,14 +1456,15 @@ export async function startPlaybackCheck(options?: {
       job.running = false;
       job.currentTitle = undefined;
       job.finishedAt = new Date().toISOString();
-      const merged = mergeIssuesWithSnapshot(snap, deepIssues);
+      const merged = mergeIssuesWithSnapshot(snap, deepIssues, job.dismissedKeys);
       job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
       job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+      job.dismissedCount = (job.dismissedKeys || []).length;
       saveHealthCheckState({ ...job, issues: deepIssues });
     }
   })();
 
-  return buildPublicStatus(job, mergeIssuesWithSnapshot(snap, deepIssues));
+  return buildPublicStatus(job, mergeIssuesWithSnapshot(snap, deepIssues, job.dismissedKeys));
 }
 
 export function cancelPlaybackCheck(): PlaybackCheckStatus {
@@ -1491,13 +1508,15 @@ export async function checkSingleItemPlayback(
     if (issue) foundIssues.push(issue);
   }
 
-  // Update persisted deep-probe issues
+  // Update persisted deep-probe issues and un-dismiss explicitly re-tested items
   const job = getJob();
+  job.dismissedKeys = (job.dismissedKeys || []).filter((k) => !checkedKeys.has(k));
   const retained = job.issues.filter((existing) => !checkedKeys.has(issueTargetKey(existing)));
   job.issues = [...retained, ...foundIssues];
-  const merged = mergeIssuesWithSnapshot(snap, job.issues);
+  const merged = mergeIssuesWithSnapshot(snap, job.issues, job.dismissedKeys);
   job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
   job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+  job.dismissedCount = job.dismissedKeys.length;
   saveHealthCheckState(job);
 
   return {
@@ -1505,4 +1524,59 @@ export async function checkSingleItemPlayback(
     issues: foundIssues,
     checkedAt: new Date().toISOString(),
   };
+}
+
+export async function dismissPlaybackIssue(params: {
+  kind?: 'item' | 'media';
+  ratingKey: string;
+  mediaId?: string;
+}): Promise<PlaybackCheckStatus> {
+  const job = getJob();
+  const keysToDismiss = new Set<string>();
+
+  if (params.kind) {
+    keysToDismiss.add(`${params.kind}:${params.ratingKey}:${params.mediaId ?? ''}`);
+  } else {
+    keysToDismiss.add(`item:${params.ratingKey}:`);
+    if (params.mediaId) {
+      keysToDismiss.add(`media:${params.ratingKey}:${params.mediaId}`);
+    }
+    for (const issue of job.issues) {
+      if (issue.ratingKey === params.ratingKey && (!params.mediaId || issue.mediaId === params.mediaId)) {
+        keysToDismiss.add(issueTargetKey(issue));
+      }
+    }
+  }
+
+  const nextDismissed = new Set(job.dismissedKeys || []);
+  for (const k of keysToDismiss) nextDismissed.add(k);
+  job.dismissedKeys = Array.from(nextDismissed);
+  job.issues = job.issues.filter((existing) => !keysToDismiss.has(issueTargetKey(existing)));
+
+  const settings = loadSettings();
+  if (isConfigured(settings)) {
+    const snap = await getSnapshot();
+    const merged = mergeIssuesWithSnapshot(snap, job.issues, job.dismissedKeys);
+    job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
+    job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+  }
+  job.dismissedCount = job.dismissedKeys.length;
+  saveHealthCheckState(job);
+  return getPlaybackCheckStatus();
+}
+
+export async function restoreDismissedPlaybackIssues(): Promise<PlaybackCheckStatus> {
+  const job = getJob();
+  job.dismissedKeys = [];
+  job.dismissedCount = 0;
+
+  const settings = loadSettings();
+  if (isConfigured(settings)) {
+    const snap = await getSnapshot();
+    const merged = mergeIssuesWithSnapshot(snap, job.issues, []);
+    job.unplayableCount = merged.filter((i) => i.severity === 'unplayable').length;
+    job.warningCount = merged.filter((i) => i.severity === 'warning').length;
+  }
+  saveHealthCheckState(job);
+  return getPlaybackCheckStatus();
 }

@@ -147,5 +147,16 @@ export const api = {
         body: JSON.stringify({ ratingKey, mediaId }),
       }
     ),
+  dismissHealthCheckIssue: (params: {
+    kind?: 'item' | 'media';
+    ratingKey: string;
+    mediaId?: string;
+  }) =>
+    requestJson<PlaybackCheckStatus>('/api/health-check/dismiss', {
+      method: 'POST',
+      body: JSON.stringify(params),
+    }),
+  restoreDismissedHealthCheckIssues: () =>
+    requestJson<PlaybackCheckStatus>('/api/health-check/dismiss', { method: 'DELETE' }),
   resetDemo: () => requestJson<{ ok: boolean }>('/api/demo/reset', { method: 'POST' }),
 };

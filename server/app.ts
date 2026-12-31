@@ -29,6 +29,7 @@ import {
 import {
   cancelPlaybackCheck,
   checkSingleItemPlayback,
+  dismissPlaybackIssue,
   executeBulkDelete,
   getDashboardStats,
   getItemDetail,
@@ -38,6 +39,7 @@ import {
   invalidateCache,
   queryDuplicates,
   queryLibraryItems,
+  restoreDismissedPlaybackIssues,
   startPlaybackCheck,
 } from './service';
 
@@ -572,6 +574,35 @@ export function createApp(): express.Express {
           : undefined;
       const result = await checkSingleItemPlayback(ratingKey, mediaId);
       res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/health-check/dismiss', async (req, res, next) => {
+    try {
+      const ratingKey = typeof req.body?.ratingKey === 'string' ? req.body.ratingKey.trim() : '';
+      if (!ratingKey) {
+        res.status(400).json({ error: 'ratingKey is required.' });
+        return;
+      }
+      const mediaId =
+        typeof req.body?.mediaId === 'string' && req.body.mediaId.trim()
+          ? req.body.mediaId.trim()
+          : undefined;
+      const kind =
+        req.body?.kind === 'item' || req.body?.kind === 'media' ? req.body.kind : undefined;
+      const status = await dismissPlaybackIssue({ kind, ratingKey, mediaId });
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.delete('/api/health-check/dismiss', async (_req, res, next) => {
+    try {
+      const status = await restoreDismissedPlaybackIssues();
+      res.json(status);
     } catch (err) {
       next(err);
     }

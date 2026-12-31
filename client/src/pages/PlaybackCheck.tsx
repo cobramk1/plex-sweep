@@ -6,6 +6,7 @@ import {
   Loader2,
   Play,
   RefreshCw,
+  RotateCcw,
   Search,
   Square,
   Tv,
@@ -86,6 +87,8 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
   const [typeFilter, setTypeFilter] = useState<'all' | 'movie' | 'episode'>('all');
   const [search, setSearch] = useState('');
   const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [clearingKey, setClearingKey] = useState<string | null>(null);
+  const [restoring, setRestoring] = useState(false);
 
   const loadStatus = useCallback(async () => {
     try {
@@ -149,6 +152,39 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
     }
   };
 
+  const handleDismiss = async (issue: PlaybackIssue) => {
+    setClearingKey(issue.id);
+    setError(null);
+    try {
+      const next = await api.dismissHealthCheckIssue({
+        kind: issue.kind,
+        ratingKey: issue.ratingKey,
+        mediaId: issue.mediaId,
+      });
+      setStatus(next);
+      deselectMany([targetKey(issueToTarget(issue))]);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not clear item from list.');
+    } finally {
+      setClearingKey(null);
+    }
+  };
+
+  const handleRestoreDismissed = async () => {
+    setRestoring(true);
+    setError(null);
+    try {
+      const next = await api.restoreDismissedHealthCheckIssues();
+      setStatus(next);
+      onUpdated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not restore cleared items.');
+    } finally {
+      setRestoring(false);
+    }
+  };
+
   const filteredIssues = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (status?.issues || []).filter((issue) => {
@@ -192,10 +228,33 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
           </p>
         </div>
         {status && (
-          <div className="text-xs text-slate-400">
-            <strong className="text-rose-300">{status.unplayableCount}</strong> unplayable ·{' '}
-            <strong className="text-amber-300">{status.warningCount}</strong> warning
-            {status.warningCount === 1 ? '' : 's'}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+            <span>
+              <strong className="text-rose-300">{status.unplayableCount}</strong> unplayable ·{' '}
+              <strong className="text-amber-300">{status.warningCount}</strong> warning
+              {status.warningCount === 1 ? '' : 's'}
+            </span>
+            {(status.dismissedCount ?? 0) > 0 && (
+              <>
+                <span>·</span>
+                <span className="text-emerald-300">
+                  <strong>{status.dismissedCount}</strong> cleared
+                </span>
+                <button
+                  type="button"
+                  onClick={handleRestoreDismissed}
+                  disabled={restoring}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] font-semibold text-slate-200 transition hover:border-indigo-500/50 hover:text-white disabled:opacity-50"
+                >
+                  {restoring ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RotateCcw className="h-3 w-3" />
+                  )}
+                  Restore
+                </button>
+              </>
+            )}
           </div>
         )}
       </div>
@@ -498,6 +557,7 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
                         videoCodec: issue.videoCodec,
                         container: issue.container,
                         expectedDurationMs: issue.expectedDurationMs,
+                        onMarkVerified: () => handleDismiss(issue),
                       })
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"
@@ -505,6 +565,19 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
                   >
                     <Play className="h-3.5 w-3.5 fill-current" />
                     Play
+                  </button>
+                  <button
+                    onClick={() => handleDismiss(issue)}
+                    disabled={clearingKey === issue.id}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25 disabled:opacity-50"
+                    title="Mark playback verified and clear from list"
+                  >
+                    {clearingKey === issue.id ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    Clear
                   </button>
                   <button
                     onClick={() => handleRetest(issue)}

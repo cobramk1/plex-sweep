@@ -441,4 +441,52 @@ describe('PlexSweep API', () => {
     const emptyData = (await emptyRes.json()) as { total: number };
     assert.equal(emptyData.total, 0);
   });
+
+  it('dismisses manually verified playback issues and can restore them', async () => {
+    const beforeDash = (await (await fetch(`${baseUrl}/api/dashboard`)).json()) as {
+      unplayableCount: number;
+    };
+    const beforeHealth = (await (await fetch(`${baseUrl}/api/health-check`)).json()) as {
+      issues: Array<{ kind: 'item' | 'media'; ratingKey: string; mediaId?: string }>;
+    };
+    assert.ok(
+      beforeHealth.issues.some((i) => i.ratingKey === 'm-113'),
+      'Expected m-113 to be present before dismissal'
+    );
+
+    const dismissRes = await fetch(`${baseUrl}/api/health-check/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'item', ratingKey: 'm-113' }),
+    });
+    assert.equal(dismissRes.status, 200);
+    const afterDismiss = (await dismissRes.json()) as {
+      issues: Array<{ ratingKey: string }>;
+      dismissedCount: number;
+    };
+    assert.ok(afterDismiss.dismissedCount >= 1);
+    assert.ok(
+      !afterDismiss.issues.some((i) => i.ratingKey === 'm-113'),
+      'Expected m-113 to be cleared after dismissal'
+    );
+
+    const afterDash = (await (await fetch(`${baseUrl}/api/dashboard`)).json()) as {
+      unplayableCount: number;
+    };
+    assert.equal(afterDash.unplayableCount, beforeDash.unplayableCount - 1);
+
+    const restoreRes = await fetch(`${baseUrl}/api/health-check/dismiss`, {
+      method: 'DELETE',
+    });
+    assert.equal(restoreRes.status, 200);
+    const afterRestore = (await restoreRes.json()) as {
+      issues: Array<{ ratingKey: string }>;
+      dismissedCount: number;
+    };
+    assert.equal(afterRestore.dismissedCount, 0);
+    assert.ok(
+      afterRestore.issues.some((i) => i.ratingKey === 'm-113'),
+      'Expected m-113 to reappear after restore'
+    );
+  });
 });

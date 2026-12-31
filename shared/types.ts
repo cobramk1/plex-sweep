@@ -378,6 +378,8 @@ export interface PlaybackCheckStatus {
   cancelled?: boolean;
   lastError?: string;
   issues: PlaybackIssue[];
+  dismissedKeys?: string[];
+  dismissedCount?: number;
 }
 
 export interface DashboardStats {

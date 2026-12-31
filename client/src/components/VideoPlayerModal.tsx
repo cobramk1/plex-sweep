@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import {
   AlertTriangle,
+  CheckCircle2,
   ExternalLink,
   FlaskConical,
   Loader2,
@@ -23,6 +24,7 @@ export interface PlayTarget {
   audioCodec?: string;
   container?: string;
   expectedDurationMs?: number;
+  onMarkVerified?: () => Promise<void> | void;
 }
 
 function formatRuntimeShort(ms: number): string {
@@ -80,6 +82,7 @@ export function VideoPlayerModal({
   } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [isBuffering, setIsBuffering] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [actualDurationMs, setActualDurationMs] = useState<number | undefined>(undefined);
   const [nonce, setNonce] = useState(0);
 
@@ -417,6 +420,31 @@ export function VideoPlayerModal({
                   MP4 Transcode
                 </button>
               </div>
+            )}
+
+            {target.onMarkVerified && !demoMode && (
+              <button
+                type="button"
+                disabled={verifying}
+                onClick={async () => {
+                  setVerifying(true);
+                  try {
+                    await target.onMarkVerified!();
+                    onClose();
+                  } finally {
+                    setVerifying(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                title="Confirm this video plays properly and clear it from Playback Check"
+              >
+                {verifying ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                )}
+                <span>Plays OK — Clear</span>
+              </button>
             )}
 
             {plexWebUrl && !demoMode && (
