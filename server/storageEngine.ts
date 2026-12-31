@@ -93,7 +93,23 @@ export function formatShareLabel(driveRoot: string, libraries?: string[]): strin
   if (/^[A-Z]:\\$/.test(driveRoot)) return `Drive ${driveRoot.slice(0, 1)}`;
   const cleaned = driveRoot.replace(/[\\/]+$/, '');
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  const rawName = parts[parts.length - 1] || driveRoot;
+  let rawName = parts[parts.length - 1] || driveRoot;
+
+  // OpenMediaVault / Linux by-label mount: /srv/dev-disk-by-label-MediaVault
+  const byLabelMatch = rawName.match(/^dev-disk-by-label-(.+)$/i);
+  if (byLabelMatch && byLabelMatch[1]) {
+    rawName = byLabelMatch[1];
+  } else {
+    // OpenMediaVault / Linux by-uuid mount: /srv/dev-disk-by-uuid-b67119f1-... or NTFS serial 42F0439FF04397D5
+    const byUuidMatch = rawName.match(/^dev-disk-by-uuid-(.+)$/i);
+    if (byUuidMatch && byUuidMatch[1]) {
+      const shortId = byUuidMatch[1].replace(/-/g, '').slice(0, 6);
+      if (libraries && libraries.length > 0) {
+        return `${libraries.join(' & ')} (${shortId})`;
+      }
+      return `Disk ${shortId}`;
+    }
+  }
 
   if (looksLikeUuid(rawName) && libraries && libraries.length > 0) {
     return libraries.join(' & ');

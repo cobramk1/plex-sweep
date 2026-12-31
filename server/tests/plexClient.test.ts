@@ -7,6 +7,7 @@ let mockServer: Server;
 let baseUrl: string;
 let mockAllowMediaDeletion = false;
 let flakyAttempts = 0;
+let busy503Attempts = 0;
 
 const allMovies = [
   { ratingKey: '1', title: 'Movie One', year: 2020, Media: [{ id: '10', videoResolution: '1080', Part: [{ id: '100', file: '/m/1.mkv', size: 1000 }] }] },
@@ -40,6 +41,44 @@ function paginate<T>(items: T[], url: URL): { Metadata: T[]; size: number; total
 before(async () => {
   mockServer = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
+
+    if (url.pathname === '/library/parts/mismatch/file.mkv') {
+      const header = Buffer.alloc(65536);
+      header[0] = 0x1a;
+      header[1] = 0x45;
+      header[2] = 0xdf;
+      header[3] = 0xa3;
+      res.writeHead(200, {
+        'Content-Type': 'video/x-matroska',
+        'Content-Length': '500000000',
+      });
+      res.write(header);
+      // Wait briefly before ending so the client cancels/destroys mid-stream
+      setTimeout(() => {
+        if (!res.destroyed) res.end();
+      }, 20);
+      return;
+    }
+
+    if (url.pathname === '/library/parts/busy503/file.mkv') {
+      busy503Attempts += 1;
+      if (busy503Attempts === 1) {
+        res.writeHead(503, { 'Content-Type': 'text/html' });
+        res.end('<html><body>503 Service Unavailable</body></html>');
+        return;
+      }
+      const header = Buffer.alloc(65536);
+      header[0] = 0x1a;
+      header[1] = 0x45;
+      header[2] = 0xdf;
+      header[3] = 0xa3;
+      res.writeHead(206, {
+        'Content-Type': 'video/x-matroska',
+        'Content-Length': String(header.length),
+      });
+      res.end(header);
+      return;
+    }
 
     if (url.pathname.startsWith('/flaky')) {
       flakyAttempts += 1;
@@ -239,5 +278,29 @@ describe('PlexClient pagination and timeouts', () => {
     assert.ok(result.error);
     assert.match(result.error!, /closed the connection unexpectedly/i);
     assert.match(result.error!, /Secure connections/i);
+  });
+
+  it('probes 64KB cleanly when Plex sends a full-file Content-Length header', async () => {
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    const result = await client.probePartStream('/library/parts/mismatch/file.mkv', 65536);
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 200);
+    assert.ok(result.buffer);
+    assert.equal(result.buffer!.length, 65536);
+    assert.equal(result.buffer![0], 0x1a);
+    assert.equal(result.buffer![1], 0x45);
+    assert.equal(result.buffer![2], 0xdf);
+    assert.equal(result.buffer![3], 0xa3);
+  });
+
+  it('retries probePartStream once on HTTP 503 Service Unavailable', async () => {
+    busy503Attempts = 0;
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    const result = await client.probePartStream('/library/parts/busy503/file.mkv', 65536);
+    assert.equal(busy503Attempts, 2);
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 206);
+    assert.ok(result.buffer);
+    assert.equal(result.buffer!.length, 65536);
   });
 });

@@ -54,7 +54,7 @@ interface LibrarySnapshot {
   settingsSignature: string;
 }
 
-const SNAPSHOT_TTL_MS = 5 * 60_000;
+const SNAPSHOT_TTL_MS = 10 * 60_000;
 let cachedSnapshot: LibrarySnapshot | null = null;
 let inFlightSnapshot: { sig: string; promise: Promise<LibrarySnapshot> } | null = null;
 
@@ -836,6 +836,14 @@ export async function getPlaybackCheckStatus(): Promise<PlaybackCheckStatus> {
   if (!isConfigured(settings)) {
     return buildPublicStatus(job, []);
   }
+  const sig = settingsSignature(settings);
+  if (cachedSnapshot && cachedSnapshot.settingsSignature === sig) {
+    const merged = mergeIssuesWithSnapshot(cachedSnapshot, job.issues);
+    return buildPublicStatus(job, merged);
+  }
+  if (job.running) {
+    return buildPublicStatus(job, job.issues);
+  }
   const snap = await getSnapshot();
   const merged = mergeIssuesWithSnapshot(snap, job.issues);
   return buildPublicStatus(job, merged);
@@ -1088,12 +1096,12 @@ export async function startPlaybackCheck(options?: {
   };
   playbackJob = job;
 
-  // Run asynchronously with modest concurrency so Plex isn't overloaded
+  // Run asynchronously sequentially with a short pause so NAS Plex servers aren't overloaded
   void (async () => {
     let index = 0;
     let loggedErrors = 0;
     const MAX_LOGGED_SCAN_ERRORS = 50;
-    const concurrency = 2;
+    const concurrency = 1;
 
     const worker = async () => {
       while (true) {
@@ -1143,6 +1151,9 @@ export async function startPlaybackCheck(options?: {
           }
         } finally {
           job.scanned += 1;
+        }
+        if (!settings.demoMode && !playbackCancelRequested && index < targets.length) {
+          await new Promise((r) => setTimeout(r, 120));
         }
       }
     };

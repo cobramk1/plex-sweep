@@ -181,5 +181,19 @@ describe('storageEngine', () => {
       formatShareLabel('/mnt/550e8400-e29b-41d4-a716-446655440000', ['Movies', 'TV Shows']),
       'Movies & TV Shows'
     );
+    assert.equal(
+      formatShareLabel('/srv/dev-disk-by-uuid-b67119f1-eb2c-45a0-bcce-e1ed74c0a7ad', ['Movies']),
+      'Movies (b67119)'
+    );
+    assert.equal(
+      formatShareLabel('/srv/dev-disk-by-uuid-42F0439FF04397D5', ['Movies']),
+      'Movies (42F043)'
+    );
+    assert.equal(
+      formatShareLabel('/srv/dev-disk-by-uuid-42F0439FF04397D5'),
+      'Disk 42F043'
+    );
+    assert.equal(formatShareLabel('/srv/dev-disk-by-label-MediaVault'), 'Mediavault');
+    assert.equal(formatShareLabel('/srv/dev-disk-by-label-media_vault'), 'Media Vault');
   });
 });

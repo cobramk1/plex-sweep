@@ -875,14 +875,16 @@ export function createApp(): express.Express {
       res.send(image.buffer);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to load artwork.';
-      recordErrorLog({
-        level: 'warn',
-        source: 'image',
-        message: msg,
-        statusCode: 502,
-        endpoint: 'GET /api/plex/image',
-        details: typeof req.query.path === 'string' ? req.query.path : undefined,
-      });
+      if (!/\((400|404)\)/.test(msg)) {
+        recordErrorLog({
+          level: 'warn',
+          source: 'image',
+          message: msg,
+          statusCode: 502,
+          endpoint: 'GET /api/plex/image',
+          details: typeof req.query.path === 'string' ? req.query.path : undefined,
+        });
+      }
       res.status(502).json({ error: msg });
     }
   });

@@ -1,3 +1,5 @@
+import http from 'http';
+import https from 'https';
 import type {
   EpisodeItem,
   LibrarySection,
@@ -15,7 +17,7 @@ const PLEX_VERSION = '1.0.0';
 const DEFAULT_TIMEOUT_MS = Number(process.env.PLEX_TIMEOUT_MS) || 30_000;
 const SCAN_TIMEOUT_MS = Math.max(DEFAULT_TIMEOUT_MS, 120_000);
 const TEST_TIMEOUT_MS = 15_000;
-const METADATA_PAGE_SIZE = 500;
+const METADATA_PAGE_SIZE = 200;
 
 function isTimeoutError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -66,19 +68,27 @@ async function fetchWithRetry(
   timeoutMs: number,
   maxRetries = 2
 ): Promise<Response> {
-  const backoffMs = [250, 650, 1200];
+  const socketBackoffMs = [250, 650, 1200];
+  const busyBackoffMs = [1000, 2500, 5000];
   let lastErr: unknown;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      return await fetch(url, {
+      const res = await fetch(url, {
         ...init,
         signal: AbortSignal.timeout(timeoutMs),
       });
+      if (res.status === 503 && attempt < maxRetries) {
+        await res.body?.cancel().catch(() => {});
+        const wait = busyBackoffMs[attempt] ?? 5000;
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      return res;
     } catch (err) {
       lastErr = err;
       if (attempt < maxRetries && isTransientSocketError(err)) {
-        const wait = backoffMs[attempt] ?? 1000;
+        const wait = socketBackoffMs[attempt] ?? 1000;
         await new Promise((r) => setTimeout(r, wait));
         continue;
       }
@@ -763,6 +773,173 @@ export class PlexClient {
     // Note: Plex DELETE often returns an empty 200/204 body — do not parse JSON unconditionally.
   }
 
+  private probePartStreamOnce(
+    url: string,
+    maxBytes: number,
+    timeoutMs: number
+  ): Promise<{ ok: boolean; status: number; buffer?: Buffer; error?: string; retryable?: boolean }> {
+    return new Promise((resolve) => {
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        resolve({ ok: false, status: 400, error: 'Invalid Plex stream URL.' });
+        return;
+      }
+
+      const transport = parsed.protocol === 'https:' ? https : http;
+      let settled = false;
+      let receivedAnyBytes = false;
+      let hardTimer: NodeJS.Timeout | undefined;
+
+      const finish = (result: {
+        ok: boolean;
+        status: number;
+        buffer?: Buffer;
+        error?: string;
+        retryable?: boolean;
+      }) => {
+        if (settled) return;
+        settled = true;
+        if (hardTimer) clearTimeout(hardTimer);
+        resolve(result);
+      };
+
+      const req = transport.request(
+        parsed,
+        {
+          method: 'GET',
+          headers: {
+            ...buildHeaders(this.clientId, this.token),
+            Range: `bytes=0-${maxBytes - 1}`,
+          },
+        },
+        (res) => {
+          const status = res.statusCode ?? 0;
+
+          if (status < 200 || status >= 300) {
+            const errChunks: Buffer[] = [];
+            let errLen = 0;
+            res.on('data', (chunk: Buffer) => {
+              if (errLen < 512) {
+                const slice = chunk.subarray(0, 512 - errLen);
+                errChunks.push(slice);
+                errLen += slice.length;
+              }
+              if (errLen >= 512) {
+                res.destroy();
+              }
+            });
+            res.on('end', () => {
+              const bodyText = stripHtml(Buffer.concat(errChunks).toString('utf8'));
+              finish({
+                ok: false,
+                status,
+                error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
+                retryable: status === 503,
+              });
+            });
+            res.on('close', () => {
+              const bodyText = stripHtml(Buffer.concat(errChunks).toString('utf8'));
+              finish({
+                ok: false,
+                status,
+                error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
+                retryable: status === 503,
+              });
+            });
+            res.on('error', () => {
+              const bodyText = stripHtml(Buffer.concat(errChunks).toString('utf8'));
+              finish({
+                ok: false,
+                status,
+                error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
+                retryable: status === 503,
+              });
+            });
+            return;
+          }
+
+          const chunks: Buffer[] = [];
+          let total = 0;
+
+          res.on('data', (raw: Buffer) => {
+            if (settled) return;
+            const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+            if (buf.length > 0) receivedAnyBytes = true;
+            const remaining = maxBytes - total;
+            const chunk = buf.length > remaining ? buf.subarray(0, remaining) : buf;
+            chunks.push(chunk);
+            total += chunk.length;
+
+            if (total >= maxBytes) {
+              finish({ ok: true, status, buffer: Buffer.concat(chunks) });
+              // Close the socket cleanly so Plex returning a full-file Content-Length
+              // never triggers undici's UND_ERR_RES_CONTENT_LENGTH_MISMATCH.
+              req.destroy();
+            }
+          });
+
+          res.on('end', () => {
+            if (settled) return;
+            if (total > 0) {
+              finish({ ok: true, status, buffer: Buffer.concat(chunks) });
+            } else {
+              finish({ ok: false, status, error: 'Empty response body from Plex stream.' });
+            }
+          });
+
+          res.on('close', () => {
+            if (settled) return;
+            if (total > 0) {
+              finish({ ok: true, status, buffer: Buffer.concat(chunks) });
+            } else {
+              finish({
+                ok: false,
+                status: 0,
+                error: formatFetchError(new Error('other side closed'), url, timeoutMs).message,
+                retryable: true,
+              });
+            }
+          });
+
+          res.on('error', (err) => {
+            if (settled) return;
+            if (total > 0) {
+              finish({ ok: true, status, buffer: Buffer.concat(chunks) });
+              return;
+            }
+            finish({
+              ok: false,
+              status: 0,
+              error: formatFetchError(err, url, timeoutMs).message,
+              retryable: !receivedAnyBytes && isTransientSocketError(err),
+            });
+          });
+        }
+      );
+
+      hardTimer = setTimeout(() => {
+        const timeoutErr = Object.assign(new Error(`Timeout after ${timeoutMs}ms`), {
+          name: 'TimeoutError',
+        });
+        req.destroy(timeoutErr);
+      }, timeoutMs);
+
+      req.on('error', (err) => {
+        if (settled) return;
+        finish({
+          ok: false,
+          status: 0,
+          error: formatFetchError(err, url, timeoutMs).message,
+          retryable: !receivedAnyBytes && isTransientSocketError(err),
+        });
+      });
+
+      req.end();
+    });
+  }
+
   async probePartStream(
     partKey: string,
     maxBytes = 65536
@@ -771,58 +948,34 @@ export class PlexClient {
       return { ok: false, status: 400, error: 'Invalid Plex part key.' };
     }
     const url = `${this.serverUrl}${partKey}`;
-    const timeoutMs = this.timeoutMs ?? 15_000;
-    try {
-      const res = await fetchWithRetry(
-        url,
-        {
-          headers: {
-            ...buildHeaders(this.clientId, this.token),
-            Range: `bytes=0-${maxBytes - 1}`,
-          },
-        },
-        timeoutMs,
-        2
-      );
+    const timeoutMs = this.timeoutMs ?? 30_000;
+    const backoffMs = [1000, 2500];
 
-      if (!res.ok) {
-        const bodyText = stripHtml(await res.text().catch(() => ''));
+    let lastResult: { ok: boolean; status: number; buffer?: Buffer; error?: string; retryable?: boolean } = {
+      ok: false,
+      status: 0,
+      error: `Could not reach Plex (${url}).`,
+    };
+
+    for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
+      lastResult = await this.probePartStreamOnce(url, maxBytes, timeoutMs);
+      if (lastResult.ok || !lastResult.retryable || attempt >= backoffMs.length) {
         return {
-          ok: false,
-          status: res.status,
-          error: `Plex stream returned HTTP ${res.status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
+          ok: lastResult.ok,
+          status: lastResult.status,
+          buffer: lastResult.buffer,
+          error: lastResult.error,
         };
       }
-
-      if (!res.body) {
-        return { ok: false, status: res.status, error: 'Empty response body from Plex stream.' };
-      }
-
-      // Read at most maxBytes even if server ignored Range and returned 200 OK
-      const reader = res.body.getReader();
-      const chunks: Buffer[] = [];
-      let total = 0;
-      try {
-        while (total < maxBytes) {
-          const { done, value } = await reader.read();
-          if (done || !value) break;
-          const remaining = maxBytes - total;
-          const chunk =
-            value.byteLength > remaining
-              ? Buffer.from(value.buffer, value.byteOffset, remaining)
-              : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
-          chunks.push(chunk);
-          total += chunk.length;
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-
-      return { ok: true, status: res.status, buffer: Buffer.concat(chunks) };
-    } catch (err) {
-      const formatted = formatFetchError(err, url, timeoutMs);
-      return { ok: false, status: 0, error: formatted.message };
+      await new Promise((r) => setTimeout(r, backoffMs[attempt]));
     }
+
+    return {
+      ok: lastResult.ok,
+      status: lastResult.status,
+      buffer: lastResult.buffer,
+      error: lastResult.error,
+    };
   }
 
   async checkPlaybackDecision(
