@@ -410,6 +410,12 @@ export interface LibraryFacets {
   resolutions: string[];
   genres: string[];
   libraries: LibrarySection[];
+  drives?: Array<{
+    driveRoot: string;
+    label: string;
+    movieFileCount: number;
+    episodeFileCount: number;
+  }>;
 }
 
 export interface LibraryItemsResponse {

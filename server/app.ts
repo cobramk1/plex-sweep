@@ -269,6 +269,7 @@ export function createApp(): express.Express {
         type,
         search: typeof req.query.search === 'string' ? req.query.search : undefined,
         libraryKey: typeof req.query.libraryKey === 'string' ? req.query.libraryKey : undefined,
+        driveRoot: typeof req.query.driveRoot === 'string' ? req.query.driveRoot : undefined,
         resolution: typeof req.query.resolution === 'string' ? req.query.resolution : undefined,
         watched,
         duplicatesOnly: req.query.duplicatesOnly === 'true' || req.query.duplicatesOnly === '1',

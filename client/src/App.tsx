@@ -3,6 +3,7 @@ import type {
   AppSettingsPublic,
   DashboardStats,
   DeleteResponse,
+  DriveStorageBreakdown,
   DuplicateGroup,
   LibraryScanProgress,
 } from '@shared/types';
@@ -35,6 +36,7 @@ function PlexSweepShell() {
   const [error, setError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const [selectedDriveRoot, setSelectedDriveRoot] = useState<string>('all');
   const [globalSearch, setGlobalSearch] = useState('');
   const [detailRatingKey, setDetailRatingKey] = useState<string | null>(null);
   const [playTarget, setPlayTarget] = useState<PlayTarget | null>(null);
@@ -166,10 +168,28 @@ function PlexSweepShell() {
     );
   }
 
+  const handleSidebarNavigate = (tab: NavTab) => {
+    setActiveTab(tab);
+    setSelectedDriveRoot('all');
+  };
+
+  const handleOpenDrive = (drive: DriveStorageBreakdown, preferredType?: 'movie' | 'show') => {
+    setSelectedDriveRoot(drive.driveRoot);
+    const nextTab: NavTab =
+      preferredType === 'movie'
+        ? 'movies'
+        : preferredType === 'show'
+          ? 'shows'
+          : drive.movieFileCount > 0 || drive.episodeFileCount === 0
+            ? 'movies'
+            : 'shows';
+    setActiveTab(nextTab);
+  };
+
   return (
     <Layout
       activeTab={activeTab}
-      onNavigate={setActiveTab}
+      onNavigate={handleSidebarNavigate}
       settings={settings}
       duplicateCount={stats?.duplicateGroupCount ?? duplicateGroups.length}
       unplayableCount={stats?.unplayableCount ?? 0}
@@ -201,7 +221,8 @@ function PlexSweepShell() {
       {activeTab === 'dashboard' && stats && (
         <Dashboard
           stats={stats}
-          onNavigate={setActiveTab}
+          onNavigate={handleSidebarNavigate}
+          onOpenDrive={handleOpenDrive}
           onOpenDetail={setDetailRatingKey}
           onSaveDriveLabel={async (driveRoot, label) => {
             const nextLabels = { ...(settings.driveLabels || {}) };
@@ -232,6 +253,10 @@ function PlexSweepShell() {
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
           scanProgress={scanProgress}
+          driveRoot={selectedDriveRoot}
+          onDriveRootChange={setSelectedDriveRoot}
+          drives={stats?.drives || []}
+          onSwitchMediaType={(t) => setActiveTab(t === 'movie' ? 'movies' : 'shows')}
           onOpenDetail={setDetailRatingKey}
           onPlay={setPlayTarget}
         />
@@ -243,6 +268,10 @@ function PlexSweepShell() {
           globalSearch={globalSearch}
           refreshNonce={refreshNonce}
           scanProgress={scanProgress}
+          driveRoot={selectedDriveRoot}
+          onDriveRootChange={setSelectedDriveRoot}
+          drives={stats?.drives || []}
+          onSwitchMediaType={(t) => setActiveTab(t === 'movie' ? 'movies' : 'shows')}
           onOpenDetail={setDetailRatingKey}
           onPlay={setPlayTarget}
         />

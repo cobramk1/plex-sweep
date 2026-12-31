@@ -43,7 +43,7 @@ import {
   inspectVideoHeader,
 } from './playbackEngine';
 import { PlexClient } from './plexClient';
-import { computeDriveBreakdown } from './storageEngine';
+import { computeDriveBreakdown, extractDriveRoot } from './storageEngine';
 
 interface LibrarySnapshot {
   libraries: LibrarySection[];
@@ -494,6 +494,7 @@ export interface LibraryQuery {
   type?: 'movie' | 'show' | 'all';
   search?: string;
   libraryKey?: string;
+  driveRoot?: string;
   resolution?: string;
   watched?: 'all' | 'watched' | 'unwatched';
   duplicatesOnly?: boolean;
@@ -502,6 +503,52 @@ export interface LibraryQuery {
   order?: 'asc' | 'desc';
   page?: number;
   limit?: number;
+}
+
+function getItemDriveMatch(
+  item: MediaItem,
+  snap: LibrarySnapshot,
+  targetDrive: string
+): { matched: boolean; bytes: number } {
+  let matched = false;
+  let bytes = 0;
+
+  if (item.type === 'movie') {
+    for (const version of item.media) {
+      const validParts = (version.parts || []).filter((p) => Boolean(p.file && p.file.trim()));
+      if (validParts.length > 0) {
+        for (const part of validParts) {
+          if (extractDriveRoot(part.file) === targetDrive) {
+            matched = true;
+            bytes += Number(part.size || 0);
+          }
+        }
+      } else if (extractDriveRoot(version.filePath || '') === targetDrive) {
+        matched = true;
+        bytes += Number(version.size || 0);
+      }
+    }
+    return { matched, bytes };
+  }
+
+  const episodes = snap.episodesByShowKey.get(item.ratingKey) || [];
+  for (const ep of episodes) {
+    for (const version of ep.media) {
+      const validParts = (version.parts || []).filter((p) => Boolean(p.file && p.file.trim()));
+      if (validParts.length > 0) {
+        for (const part of validParts) {
+          if (extractDriveRoot(part.file) === targetDrive) {
+            matched = true;
+            bytes += Number(part.size || 0);
+          }
+        }
+      } else if (extractDriveRoot(version.filePath || '') === targetDrive) {
+        matched = true;
+        bytes += Number(version.size || 0);
+      }
+    }
+  }
+  return { matched, bytes };
 }
 
 export async function queryLibraryItems(q: LibraryQuery): Promise<LibraryItemsResponse> {
@@ -513,7 +560,7 @@ export async function queryLibraryItems(q: LibraryQuery): Promise<LibraryItemsRe
       page: 1,
       limit: q.limit || 24,
       totalPages: 1,
-      facets: { resolutions: [], genres: [], libraries: [] },
+      facets: { resolutions: [], genres: [], libraries: [], drives: [] },
     };
   }
 
@@ -538,9 +585,28 @@ export async function queryLibraryItems(q: LibraryQuery): Promise<LibraryItemsRe
     resolutions: Array.from(resSet).sort((a, b) => resolutionRank(b) - resolutionRank(a)),
     genres: Array.from(genreSet).sort((a, b) => a.localeCompare(b)),
     libraries: snap.libraries.filter((l) => !q.type || q.type === 'all' || l.type === q.type),
+    drives: snap.drives.map((d) => ({
+      driveRoot: d.driveRoot,
+      label: d.label,
+      movieFileCount: d.movieFileCount,
+      episodeFileCount: d.episodeFileCount,
+    })),
   };
 
   let filtered = baseItems;
+  const driveBytesMap = new Map<string, number>();
+
+  if (q.driveRoot && q.driveRoot !== 'all') {
+    const targetDrive = q.driveRoot;
+    filtered = filtered.filter((item) => {
+      const match = getItemDriveMatch(item, snap, targetDrive);
+      if (match.matched) {
+        driveBytesMap.set(item.ratingKey, match.bytes);
+        return true;
+      }
+      return false;
+    });
+  }
 
   if (q.search && q.search.trim()) {
     const term = q.search.trim().toLowerCase();
@@ -603,8 +669,11 @@ export async function queryLibraryItems(q: LibraryQuery): Promise<LibraryItemsRe
         return ((a.year || 0) - (b.year || 0)) * dir || a.title.localeCompare(b.title);
       case 'addedAt':
         return ((a.addedAt || 0) - (b.addedAt || 0)) * dir || a.title.localeCompare(b.title);
-      case 'size':
-        return (a.totalSize - b.totalSize) * dir || a.title.localeCompare(b.title);
+      case 'size': {
+        const sizeA = driveBytesMap.get(a.ratingKey) ?? a.totalSize;
+        const sizeB = driveBytesMap.get(b.ratingKey) ?? b.totalSize;
+        return (sizeA - sizeB) * dir || a.title.localeCompare(b.title);
+      }
       case 'rating':
         return ((a.rating || 0) - (b.rating || 0)) * dir || a.title.localeCompare(b.title);
       case 'title':

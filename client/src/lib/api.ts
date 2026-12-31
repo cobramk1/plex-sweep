@@ -61,6 +61,7 @@ export const api = {
     type: 'movie' | 'show';
     search?: string;
     libraryKey?: string;
+    driveRoot?: string;
     resolution?: string;
     watched?: string;
     duplicatesOnly?: boolean;
@@ -74,6 +75,7 @@ export const api = {
     qs.set('type', params.type);
     if (params.search) qs.set('search', params.search);
     if (params.libraryKey && params.libraryKey !== 'all') qs.set('libraryKey', params.libraryKey);
+    if (params.driveRoot && params.driveRoot !== 'all') qs.set('driveRoot', params.driveRoot);
     if (params.resolution && params.resolution !== 'all') qs.set('resolution', params.resolution);
     if (params.watched && params.watched !== 'all') qs.set('watched', params.watched);
     if (params.duplicatesOnly) qs.set('duplicatesOnly', 'true');

@@ -13,7 +13,7 @@ import {
   VideoOff,
   X,
 } from 'lucide-react';
-import type { DashboardStats, DeleteTarget } from '@shared/types';
+import type { DashboardStats, DeleteTarget, DriveStorageBreakdown } from '@shared/types';
 import type { NavTab } from '../components/Layout';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import {
@@ -26,11 +26,18 @@ import {
 interface DashboardProps {
   stats: DashboardStats;
   onNavigate: (tab: NavTab) => void;
+  onOpenDrive: (drive: DriveStorageBreakdown, preferredType?: 'movie' | 'show') => void;
   onOpenDetail: (ratingKey: string) => void;
   onSaveDriveLabel: (driveRoot: string, label: string) => Promise<void>;
 }
 
-export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }: DashboardProps) {
+export function Dashboard({
+  stats,
+  onNavigate,
+  onOpenDrive,
+  onOpenDetail,
+  onSaveDriveLabel,
+}: DashboardProps) {
   const { isSelected, toggle } = useSelection();
   const [editingDrive, setEditingDrive] = useState<string | null>(null);
   const [draftLabel, setDraftLabel] = useState('');
@@ -247,7 +254,21 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
               return (
                 <div
                   key={drive.driveRoot}
-                  className="glass-panel rounded-2xl p-5 space-y-3.5 transition hover:border-indigo-500/35"
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => {
+                    if (editingDrive !== drive.driveRoot) {
+                      onOpenDrive(drive);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (editingDrive === drive.driveRoot) return;
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onOpenDrive(drive);
+                    }
+                  }}
+                  className="glass-panel group cursor-pointer rounded-2xl p-5 space-y-3.5 transition hover:border-indigo-500/50 hover:bg-slate-900/90 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5 min-w-0">
@@ -256,13 +277,18 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                       </div>
                       <div className="min-w-0 flex-1">
                         {editingDrive === drive.driveRoot ? (
-                          <div className="flex items-center gap-1">
+                          <div
+                            className="flex items-center gap-1"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
                             <input
                               type="text"
                               autoFocus
                               value={draftLabel}
                               onChange={(e) => setDraftLabel(e.target.value)}
                               onKeyDown={(e) => {
+                                e.stopPropagation();
                                 if (e.key === 'Enter') void commitDriveLabel(drive.driveRoot);
                                 if (e.key === 'Escape') setEditingDrive(null);
                               }}
@@ -273,7 +299,10 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                             <button
                               type="button"
                               disabled={savingLabel}
-                              onClick={() => void commitDriveLabel(drive.driveRoot)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void commitDriveLabel(drive.driveRoot);
+                              }}
                               className="rounded-lg bg-indigo-600 p-1 text-white hover:bg-indigo-500 disabled:opacity-50"
                               title="Save label"
                             >
@@ -281,7 +310,10 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                             </button>
                             <button
                               type="button"
-                              onClick={() => setEditingDrive(null)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingDrive(null);
+                              }}
                               className="rounded-lg bg-slate-800 p-1 text-slate-300 hover:bg-slate-700"
                               title="Cancel"
                             >
@@ -295,7 +327,8 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                             </div>
                             <button
                               type="button"
-                              onClick={() => {
+                              onClick={(e) => {
+                                e.stopPropagation();
                                 setEditingDrive(drive.driveRoot);
                                 setDraftLabel(drive.customLabel ?? drive.label);
                               }}
@@ -367,23 +400,49 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-[11px] text-slate-400">
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                      <span className="inline-flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenDrive(drive, 'movie');
+                        }}
+                        disabled={drive.movieFileCount === 0}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-indigo-500/15 hover:text-indigo-200 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                        title={`View movies on ${drive.label}`}
+                      >
                         <Film className="h-3 w-3 text-indigo-400" />
                         {formatBytes(drive.movieBytes)}
-                      </span>
-                      <span className="inline-flex items-center gap-1">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenDrive(drive, 'show');
+                        }}
+                        disabled={drive.episodeFileCount === 0}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 transition hover:bg-purple-500/15 hover:text-purple-200 disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                        title={`View TV shows on ${drive.label}`}
+                      >
                         <Tv className="h-3 w-3 text-purple-400" />
                         {formatBytes(drive.showBytes)}
-                      </span>
+                      </button>
                     </div>
-                    {drive.reclaimableBytes > 0 && (
+                    {drive.reclaimableBytes > 0 ? (
                       <button
-                        onClick={() => onNavigate('duplicates')}
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate('duplicates');
+                        }}
                         className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 hover:bg-emerald-500/25"
                       >
                         {formatBytes(drive.reclaimableBytes)} reclaimable ({drive.duplicateFileCount})
                       </button>
+                    ) : (
+                      <span className="text-[10px] font-semibold text-indigo-300 opacity-0 transition group-hover:opacity-100">
+                        Browse →
+                      </span>
                     )}
                   </div>
 

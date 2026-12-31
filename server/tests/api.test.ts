@@ -396,4 +396,49 @@ describe('PlexSweep API', () => {
     assert.equal(after.percent, 100);
     assert.ok(after.message.length > 0);
   });
+
+  it('filters movies and TV shows by driveRoot and returns drive facets', async () => {
+    const dash = (await (await fetch(`${baseUrl}/api/dashboard`)).json()) as {
+      drives: Array<{ driveRoot: string; movieFileCount: number; episodeFileCount: number }>;
+    };
+    const movieDrive = dash.drives.find((d) => d.movieFileCount > 0)!;
+    const showDrive = dash.drives.find((d) => d.episodeFileCount > 0)!;
+    assert.ok(movieDrive, 'Expected at least one demo drive with movies');
+    assert.ok(showDrive, 'Expected at least one demo drive with TV episodes');
+
+    const movieRes = await fetch(
+      `${baseUrl}/api/library/items?type=movie&driveRoot=${encodeURIComponent(movieDrive.driveRoot)}`
+    );
+    assert.equal(movieRes.status, 200);
+    const movieData = (await movieRes.json()) as {
+      items: Array<{ media: Array<{ filePath: string }> }>;
+      total: number;
+      facets: { drives?: Array<{ driveRoot: string; label: string }> };
+    };
+    assert.ok(movieData.total > 0, 'Expected movies on movieDrive');
+    assert.ok(
+      Array.isArray(movieData.facets.drives) && movieData.facets.drives.length > 0,
+      'Expected facets.drives to be populated'
+    );
+    for (const m of movieData.items) {
+      assert.ok(
+        m.media.some((v) => v.filePath.startsWith(movieDrive.driveRoot)),
+        `Expected movie to have a file under ${movieDrive.driveRoot}`
+      );
+    }
+
+    const showRes = await fetch(
+      `${baseUrl}/api/library/items?type=show&driveRoot=${encodeURIComponent(showDrive.driveRoot)}`
+    );
+    assert.equal(showRes.status, 200);
+    const showData = (await showRes.json()) as { total: number };
+    assert.ok(showData.total > 0, 'Expected TV shows on showDrive');
+
+    const emptyRes = await fetch(
+      `${baseUrl}/api/library/items?type=movie&driveRoot=${encodeURIComponent('/nonexistent/drive')}`
+    );
+    assert.equal(emptyRes.status, 200);
+    const emptyData = (await emptyRes.json()) as { total: number };
+    assert.equal(emptyData.total, 0);
+  });
 });

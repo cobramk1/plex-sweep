@@ -7,15 +7,18 @@ import {
   Copy,
   Eye,
   Film,
+  HardDrive,
   LayoutGrid,
   List,
   Play,
   Square,
   Star,
   Tv,
+  X,
 } from 'lucide-react';
 import type {
   DeleteTarget,
+  DriveStorageBreakdown,
   LibraryItemsResponse,
   LibraryScanProgress,
   MediaItem,
@@ -31,6 +34,10 @@ interface LibraryProps {
   globalSearch: string;
   refreshNonce: number;
   scanProgress?: LibraryScanProgress | null;
+  driveRoot: string;
+  onDriveRootChange: (driveRoot: string) => void;
+  drives: DriveStorageBreakdown[];
+  onSwitchMediaType: (type: 'movie' | 'show') => void;
   onOpenDetail: (ratingKey: string) => void;
   onPlay: (target: PlayTarget) => void;
 }
@@ -54,6 +61,10 @@ export function Library({
   globalSearch,
   refreshNonce,
   scanProgress,
+  driveRoot,
+  onDriveRootChange,
+  drives,
+  onSwitchMediaType,
   onOpenDetail,
   onPlay,
 }: LibraryProps) {
@@ -84,6 +95,11 @@ export function Library({
     setPage(1);
   }, [mediaType]);
 
+  // Reset page when drive filter changes
+  useEffect(() => {
+    setPage(1);
+  }, [driveRoot]);
+
   const fetchItems = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -92,6 +108,7 @@ export function Library({
         type: mediaType,
         search: globalSearch || undefined,
         libraryKey,
+        driveRoot,
         resolution,
         watched,
         duplicatesOnly,
@@ -107,7 +124,7 @@ export function Library({
     } finally {
       setLoading(false);
     }
-  }, [mediaType, globalSearch, libraryKey, resolution, watched, duplicatesOnly, genre, sort, order, page]);
+  }, [mediaType, globalSearch, libraryKey, driveRoot, resolution, watched, duplicatesOnly, genre, sort, order, page]);
 
   useEffect(() => {
     fetchItems();
@@ -189,8 +206,114 @@ export function Library({
         </div>
       </div>
 
+      {/* Active Drive Banner */}
+      {driveRoot !== 'all' && (() => {
+        const activeDrive = drives.find((d) => d.driveRoot === driveRoot);
+        const facetDrive = data?.facets.drives?.find((d) => d.driveRoot === driveRoot);
+        const label = activeDrive?.label || facetDrive?.label || driveRoot;
+        const hasCap = Boolean(activeDrive?.diskTotalBytes && activeDrive.diskTotalBytes > 0);
+        const freePct = hasCap
+          ? Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round(((activeDrive!.diskFreeBytes ?? 0) / activeDrive!.diskTotalBytes!) * 100)
+              )
+            )
+          : 0;
+        const movieCount = activeDrive?.movieFileCount ?? facetDrive?.movieFileCount ?? 0;
+        const episodeCount = activeDrive?.episodeFileCount ?? facetDrive?.episodeFileCount ?? 0;
+        return (
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-500/35 bg-gradient-to-r from-indigo-950/60 via-slate-900/80 to-slate-900/80 px-4 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-400/30 bg-indigo-500/20 text-indigo-300">
+                <HardDrive className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="truncate text-sm font-bold text-white">{label}</span>
+                  {hasCap ? (
+                    <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                      {freePct}% left · {formatBytes(activeDrive!.diskFreeBytes ?? 0)} free /{' '}
+                      {formatBytes(activeDrive!.diskTotalBytes!)}
+                    </span>
+                  ) : activeDrive ? (
+                    <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                      Plex media: {formatBytes(activeDrive.plexBytes)}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="truncate font-mono text-[10px] text-slate-400">{driveRoot}</div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center rounded-xl border border-slate-700 bg-slate-900/90 p-0.5 text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => onSwitchMediaType('movie')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+                    mediaType === 'movie'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Film className="h-3.5 w-3.5" />
+                  Movies
+                  {movieCount > 0 && (
+                    <span className="text-[10px] opacity-80">({movieCount})</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchMediaType('show')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition ${
+                    mediaType === 'show'
+                      ? 'bg-purple-600 text-white'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Tv className="h-3.5 w-3.5" />
+                  TV Shows
+                  {episodeCount > 0 && (
+                    <span className="text-[10px] opacity-80">({episodeCount} ep)</span>
+                  )}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onDriveRootChange('all')}
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+              >
+                <X className="h-3.5 w-3.5" />
+                All Drives
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Filters */}
       <div className="glass-panel flex flex-wrap items-center gap-2.5 rounded-2xl p-3.5">
+        {(drives.length > 0 || (data?.facets.drives?.length ?? 0) > 0) && (
+          <select
+            value={driveRoot}
+            onChange={(e) => {
+              onDriveRootChange(e.target.value);
+              setPage(1);
+            }}
+            className="rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+          >
+            <option value="all">All Drives</option>
+            {(drives.length > 0 ? drives : data?.facets.drives || []).map((d) => (
+              <option key={d.driveRoot} value={d.driveRoot}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+        )}
+
         {data && data.facets.libraries.length > 1 && (
           <select
             value={libraryKey}
