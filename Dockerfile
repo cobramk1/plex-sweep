@@ -1,5 +1,12 @@
-# Stage 1: Build server (TypeScript -> JS) and client (Vite SPA)
-FROM node:22-alpine AS builder
+# Stage 1: Install pure-JS runtime dependencies natively on the build platform
+FROM --platform=$BUILDPLATFORM node:22-alpine AS deps
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+# Stage 2: Build server (TypeScript -> JS) and client (Vite SPA) natively on the build platform
+FROM --platform=$BUILDPLATFORM node:22-alpine AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -12,7 +19,7 @@ COPY client ./client
 
 RUN npm run build
 
-# Stage 2: Minimal production runtime
+# Stage 3: Minimal multi-arch production runtime (no QEMU npm/esbuild work)
 FROM node:22-alpine AS runner
 WORKDIR /app
 
@@ -20,9 +27,8 @@ ENV NODE_ENV=production \
     PORT=5056 \
     CONFIG_DIR=/app/config
 
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
+COPY --from=deps /app/package.json ./
+COPY --from=deps /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
 RUN mkdir -p /app/config && chown -R node:node /app
