@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
   FlaskConical,
   KeyRound,
   Loader2,
@@ -10,6 +14,24 @@ import {
 } from 'lucide-react';
 import type { AppSettingsPublic, PlexServerResource } from '@shared/types';
 import { api } from '../lib/api';
+
+function copyTextFallback(text: string): boolean {
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.focus();
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
 
 interface OnboardingProps {
   onConfigured: (settings: AppSettingsPublic) => void;
@@ -23,6 +45,10 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
   const [error, setError] = useState<string | null>(null);
 
   const [oauthPinId, setOauthPinId] = useState<number | null>(null);
+  const [oauthAuthUrl, setOauthAuthUrl] = useState('');
+  const [oauthToken, setOauthToken] = useState('');
+  const [showToken, setShowToken] = useState(false);
+  const [copiedToken, setCopiedToken] = useState(false);
   const [oauthServers, setOauthServers] = useState<PlexServerResource[]>([]);
   const [oauthPolling, setOauthPolling] = useState(false);
   const pollRef = useRef<number | null>(null);
@@ -33,11 +59,31 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
     };
   }, []);
 
+  const handleCopyToken = async () => {
+    if (!plexToken) return;
+    let ok = false;
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(plexToken);
+        ok = true;
+      } catch {
+        ok = copyTextFallback(plexToken);
+      }
+    } else {
+      ok = copyTextFallback(plexToken);
+    }
+    if (ok) {
+      setCopiedToken(true);
+      window.setTimeout(() => setCopiedToken(false), 1800);
+    }
+  };
+
   const handleStartOAuth = async () => {
     setError(null);
     try {
       const pin = await api.createOAuthPin();
       setOauthPinId(pin.id);
+      setOauthAuthUrl(pin.authUrl);
       setOauthPolling(true);
       window.open(pin.authUrl, '_blank', 'noopener,noreferrer,width=600,height=720');
 
@@ -49,8 +95,20 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
             if (pollRef.current) window.clearInterval(pollRef.current);
             setOauthPolling(false);
             setOauthServers(check.servers);
+            const pulledToken =
+              check.servers.find((s) => s.owned && s.accessToken)?.accessToken ||
+              check.servers[0]?.accessToken ||
+              check.authToken ||
+              '';
+            if (pulledToken) {
+              setOauthToken(pulledToken);
+              setPlexToken(pulledToken);
+            }
+            if (!plexUrl && check.servers[0]?.connections[0]?.uri) {
+              setPlexUrl(check.servers[0].connections[0].uri);
+            }
             if (check.servers.length === 0) {
-              setError('Signed in with Plex, but no owned servers were returned. Enter your server URL manually below.');
+              setError('Signed in with Plex and pulled your X-Plex-Token, but no owned servers were returned. Enter your server URL manually below.');
             }
           }
         } catch {
@@ -67,13 +125,17 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
     setTesting(true);
     setError(null);
     try {
-      const test = await api.testPlex(uri);
+      const token = server.accessToken || oauthToken || plexToken || undefined;
+      setPlexUrl(uri);
+      if (token) setPlexToken(token);
+      const test = await api.testPlex(uri, token);
       if (!test.ok) {
         setError(test.error || 'Could not reach that server connection URL.');
         return;
       }
       const updated = await api.updateSettings({
         plexUrl: uri,
+        plexToken: token,
         serverName: test.serverName,
         serverVersion: test.version,
         machineIdentifier: test.machineIdentifier,
@@ -160,6 +222,17 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
               </p>
             </div>
             <div className="flex-1 space-y-2">
+              {oauthPolling && oauthAuthUrl && (
+                <a
+                  href={oauthAuthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 underline decoration-amber-400/50 underline-offset-2 hover:text-amber-200"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Plex sign-in page
+                </a>
+              )}
               {oauthServers.map((server) => (
                 <div
                   key={server.clientIdentifier}
@@ -230,15 +303,50 @@ export function Onboarding({ onConfigured }: OnboardingProps) {
                 </p>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-medium text-slate-300">X-Plex-Token</label>
-                <input
-                  type="password"
-                  value={plexToken}
-                  onChange={(e) => setPlexToken(e.target.value)}
-                  placeholder="Paste your token"
-                  required
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900/90 px-3 py-2 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-                />
+                <label className="mb-1 flex items-center justify-between text-xs font-medium text-slate-300">
+                  <span>X-Plex-Token</span>
+                  {oauthToken && (
+                    <span className="rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                      Pulled from Plex
+                    </span>
+                  )}
+                </label>
+                <div className="relative">
+                  <input
+                    type={showToken ? 'text' : 'password'}
+                    value={plexToken}
+                    onChange={(e) => setPlexToken(e.target.value)}
+                    placeholder="Paste your token"
+                    required
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900/90 py-2 pl-3 pr-16 text-sm text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+                  />
+                  {plexToken && (
+                    <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowToken((v) => !v)}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title={showToken ? 'Hide token' : 'Show token'}
+                        aria-label={showToken ? 'Hide token' : 'Show token'}
+                      >
+                        {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyToken}
+                        className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                        title="Copy X-Plex-Token"
+                        aria-label="Copy X-Plex-Token"
+                      >
+                        {copiedToken ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
             <button

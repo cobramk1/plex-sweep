@@ -211,6 +211,7 @@ export function createApp(): express.Express {
       }
       res.json({
         authenticated: result.authenticated,
+        authToken: result.authenticated ? result.authToken : undefined,
         servers: result.servers,
         settings: getPublicSettings(),
       });

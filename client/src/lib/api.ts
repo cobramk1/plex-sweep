@@ -52,6 +52,7 @@ export const api = {
   checkOAuthPin: (pinId: number) =>
     requestJson<{
       authenticated: boolean;
+      authToken?: string;
       servers: PlexServerResource[];
       settings: AppSettingsPublic;
     }>(`/api/plex/auth/pin/${pinId}`),

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import http, { type Server } from 'http';
 import { after, before, describe, it } from 'node:test';
-import { PlexClient } from '../plexClient';
+import { normalizePlexUrl } from '../config';
+import { parsePlexResources, PlexClient } from '../plexClient';
 
 let mockServer: Server;
 let baseUrl: string;
@@ -319,5 +320,66 @@ describe('PlexClient pagination and timeouts', () => {
     assert.equal(result.status, 206);
     assert.ok(result.buffer);
     assert.equal(result.buffer!.length, 65536);
+  });
+
+  it('extracts server accessToken and prioritizes local HTTP connections in parsePlexResources', () => {
+    const parsed = parsePlexResources([
+      {
+        name: 'Non-Server Device',
+        provides: 'player',
+        accessToken: 'ignore-me',
+        connections: [],
+      },
+      {
+        name: 'omvnas',
+        provides: 'server',
+        clientIdentifier: 'abc-123',
+        productVersion: '1.43.3',
+        owned: true,
+        accessToken: '  srv-token-xyz  ',
+        connections: [
+          { uri: 'https://relay.plex.direct/', local: false, relay: true, protocol: 'https' },
+          { uri: 'https://192-168-1-12.plex.direct:32400/', local: true, relay: false, protocol: 'https' },
+          { uri: 'http://192.168.1.12:32400/', local: true, relay: false, protocol: 'http' },
+          { uri: 'https://public.example:32400', local: false, relay: false, protocol: 'https' },
+        ],
+      },
+    ]);
+
+    assert.equal(parsed.length, 1);
+    assert.equal(parsed[0].name, 'omvnas');
+    assert.equal(parsed[0].accessToken, 'srv-token-xyz');
+    assert.deepEqual(
+      parsed[0].connections.map((c) => c.uri),
+      [
+        'http://192.168.1.12:32400',
+        'https://192-168-1-12.plex.direct:32400',
+        'https://public.example:32400',
+        'https://relay.plex.direct',
+      ]
+    );
+  });
+
+  it('normalizes pasted Plex API/UI paths and query tokens while keeping proxy prefixes', () => {
+    assert.equal(
+      normalizePlexUrl('https://192-168-1-12.ff139c8db4fa46629b7989cf2eb402ab.plex.direct:32400/library/sections'),
+      'https://192-168-1-12.ff139c8db4fa46629b7989cf2eb402ab.plex.direct:32400'
+    );
+    assert.equal(
+      normalizePlexUrl('https://192.168.1.12:32400/library/sections?X-Plex-Token=secret123'),
+      'https://192.168.1.12:32400'
+    );
+    assert.equal(
+      normalizePlexUrl('192.168.1.12:32400/web/index.html#!/server/xyz'),
+      'http://192.168.1.12:32400'
+    );
+    assert.equal(
+      normalizePlexUrl('https://plex.example.com/plex/'),
+      'https://plex.example.com/plex'
+    );
+    assert.equal(
+      normalizePlexUrl('https://plex.example.com/plex/library/sections'),
+      'https://plex.example.com/plex'
+    );
   });
 });

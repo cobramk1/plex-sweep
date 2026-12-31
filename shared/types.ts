@@ -266,6 +266,7 @@ export interface PlexServerResource {
   clientIdentifier: string;
   productVersion: string;
   owned: boolean;
+  accessToken?: string;
   connections: PlexConnectionCandidate[];
 }
 

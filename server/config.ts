@@ -116,10 +116,16 @@ function atomicWriteJson(filePath: string, data: unknown, mode = 0o600): void {
 export function normalizePlexUrl(raw: string): string {
   const trimmed = raw.trim().replace(/\/+$/, '');
   if (!trimmed) return '';
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `http://${trimmed}`;
+  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  try {
+    const parsed = new URL(withScheme);
+    const cleanedPath = parsed.pathname
+      .replace(/\/(library|web|status|identity|video)(\/.*)?$/i, '')
+      .replace(/\/+$/, '');
+    return `${parsed.origin}${cleanedPath}`;
+  } catch {
+    return withScheme;
   }
-  return trimmed;
 }
 
 function defaultSettings(): AppSettingsStored {

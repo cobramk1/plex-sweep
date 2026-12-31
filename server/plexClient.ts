@@ -105,6 +105,12 @@ function formatFetchError(err: unknown, url: string, timeoutMs: number): Error {
       `Request to Plex timed out after ${Math.round(timeoutMs / 1000)}s (${url}). Verify Plex is reachable from the container (use your server's LAN IP instead of localhost) or increase PLEX_TIMEOUT_MS.`
     );
   }
+  if (getErrorCode(err).toUpperCase() === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+    const code = getErrorCode(err) || 'ERR_TLS_CERT_ALTNAME_INVALID';
+    return new Error(
+      `TLS certificate mismatch (${code}) for ${url}. Plex's SSL certificate is issued for *.plex.direct, not raw IP addresses. Use http:// instead (e.g. http://192.168.1.12:32400) or pick your https://*.plex.direct:32400 URL via "Sign in with Plex".`
+    );
+  }
   if (isTransientSocketError(err)) {
     const code = getErrorCode(err) || 'UND_ERR_SOCKET';
     return new Error(
@@ -435,36 +441,43 @@ export async function checkOAuthPin(
   }
 
   const servers = await fetchPlexResources(clientId, data.authToken);
+  const effectiveToken =
+    servers.find((s) => s.owned && s.accessToken)?.accessToken ||
+    servers.find((s) => s.accessToken)?.accessToken ||
+    data.authToken;
+
   return {
     authenticated: true,
-    authToken: data.authToken,
+    authToken: effectiveToken,
     servers,
   };
 }
 
-async function fetchPlexResources(clientId: string, token: string): Promise<PlexServerResource[]> {
-  try {
-    const res = await fetch('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1', {
-      headers: buildHeaders(clientId, token),
-      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
-    });
-    if (!res.ok) return [];
-    const data = (await res.json()) as Array<{
-      name?: string;
-      provides?: string;
-      clientIdentifier?: string;
-      productVersion?: string;
-      owned?: boolean;
-      connections?: Array<{ uri: string; local: boolean; relay: boolean; protocol: string }>;
-    }>;
+export function parsePlexResources(data: unknown): PlexServerResource[] {
+  if (!Array.isArray(data)) return [];
+  const rawList = data as Array<{
+    name?: string;
+    provides?: string;
+    clientIdentifier?: string;
+    productVersion?: string;
+    owned?: boolean;
+    accessToken?: string;
+    connections?: Array<{ uri: string; local: boolean; relay: boolean; protocol: string }>;
+  }>;
 
-    return data
-      .filter((r) => (r.provides || '').includes('server'))
-      .map((r) => ({
+  return rawList
+    .filter((r) => (r.provides || '').includes('server'))
+    .map((r) => {
+      const accessToken =
+        typeof r.accessToken === 'string' && r.accessToken.trim()
+          ? r.accessToken.trim()
+          : undefined;
+      return {
         name: r.name || 'Plex Server',
         clientIdentifier: r.clientIdentifier || '',
         productVersion: r.productVersion || '',
         owned: Boolean(r.owned),
+        ...(accessToken ? { accessToken } : {}),
         connections: (r.connections || [])
           .map((c) => ({
             uri: c.uri.replace(/\/+$/, ''),
@@ -480,7 +493,19 @@ async function fetchPlexResources(clientId: string, token: string): Promise<Plex
             };
             return rank(a) - rank(b);
           }),
-      }));
+      };
+    });
+}
+
+async function fetchPlexResources(clientId: string, token: string): Promise<PlexServerResource[]> {
+  try {
+    const res = await fetch('https://plex.tv/api/v2/resources?includeHttps=1&includeRelay=1', {
+      headers: buildHeaders(clientId, token),
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return parsePlexResources(data);
   } catch {
     return [];
   }
