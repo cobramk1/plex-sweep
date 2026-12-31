@@ -24,6 +24,7 @@ import {
   isValidPlexImagePath,
   isValidPlexTranscodePath,
   PlexClient,
+  PlexRequestError,
 } from './plexClient';
 import {
   cancelPlaybackCheck,
@@ -157,7 +158,7 @@ export function createApp(): express.Express {
           source: 'plex',
           message: result.error || 'Plex connection test failed.',
           endpoint: 'POST /api/plex/test',
-          details: `Server URL: ${plexUrl}`,
+          details: [`Server URL: ${plexUrl}`, result.diagnostics || ''].filter(Boolean).join('\n'),
         });
       }
       res.status(result.ok ? 200 : 400).json(result);
@@ -897,7 +898,11 @@ export function createApp(): express.Express {
 
   // Error handler for /api routes
   app.use('/api', (err: unknown, req: Request, res: Response, _next: NextFunction) => {
-    console.error('[api] Error:', err);
+    if (err instanceof PlexRequestError) {
+      console.error(`[api] Error (${err.phase}): ${err.message}\n${err.diagnostics}`);
+    } else {
+      console.error('[api] Error:', err);
+    }
     const msg = err instanceof Error ? err.message : 'Internal server error.';
     const causeCode =
       err && typeof err === 'object'
@@ -907,7 +912,11 @@ export function createApp(): express.Express {
       err instanceof Error && err.stack
         ? err.stack.split('\n').slice(1, 4).join('\n')
         : '';
-    const details = [causeCode ? `Cause: ${causeCode}` : '', stackSnippet]
+    const details = [
+      err instanceof PlexRequestError ? err.diagnostics : '',
+      causeCode ? `Cause: ${causeCode}` : '',
+      stackSnippet,
+    ]
       .filter(Boolean)
       .join('\n');
     const source =

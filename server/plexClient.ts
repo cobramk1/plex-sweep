@@ -1,5 +1,7 @@
 import http from 'http';
 import https from 'https';
+import net from 'net';
+import zlib from 'zlib';
 import type {
   EpisodeItem,
   LibrarySection,
@@ -60,6 +62,394 @@ function isTransientSocketError(err: unknown): boolean {
     msg.includes('und_err_socket') ||
     msg.includes('socket hang up')
   );
+}
+
+export type PlexRequestPhase =
+  | 'dns_lookup'
+  | 'tcp_connect'
+  | 'tls_handshake'
+  | 'waiting_headers'
+  | 'reading_body'
+  | 'parsing_json'
+  | 'http_error';
+
+export class PlexRequestError extends Error {
+  readonly phase: PlexRequestPhase;
+  readonly elapsedMs: number;
+  readonly statusCode?: number;
+  readonly errorCode?: string;
+  readonly diagnostics: string;
+  readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    info: {
+      phase: PlexRequestPhase;
+      elapsedMs: number;
+      statusCode?: number;
+      errorCode?: string;
+      diagnostics: string;
+      retryable?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'PlexRequestError';
+    this.phase = info.phase;
+    this.elapsedMs = info.elapsedMs;
+    this.statusCode = info.statusCode;
+    this.errorCode = info.errorCode;
+    this.diagnostics = info.diagnostics;
+    this.retryable = Boolean(info.retryable);
+  }
+}
+
+function stripIncludeGuidsParam(endpoint: string): string {
+  const qIdx = endpoint.indexOf('?');
+  if (qIdx === -1) return endpoint;
+  const pathPart = endpoint.slice(0, qIdx);
+  const params = new URLSearchParams(endpoint.slice(qIdx + 1));
+  params.delete('includeGuids');
+  const qs = params.toString();
+  return qs ? `${pathPart}?${qs}` : pathPart;
+}
+
+function requestHttpJsonOnce<T>(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs: number,
+  attempt: number,
+  maxAttempts: number,
+  redirectDepth = 0
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch (err) {
+      reject(
+        new PlexRequestError(`Invalid Plex URL: ${url}`, {
+          phase: 'http_error',
+          elapsedMs: 0,
+          diagnostics: `URL: ${url}\nPhase: http_error\nCause: ${err instanceof Error ? err.message : String(err)}`,
+        })
+      );
+      return;
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const transport = isHttps ? https : http;
+    const isIpLiteral = net.isIP(parsed.hostname) !== 0;
+
+    const startMs = Date.now();
+    let phase: PlexRequestPhase = isIpLiteral ? 'tcp_connect' : 'dns_lookup';
+    let lookupMs: number | undefined;
+    let resolvedAddress: string | undefined = isIpLiteral ? parsed.hostname : undefined;
+    let dnsError: string | undefined;
+    let connectMs: number | undefined;
+    let tlsMs: number | undefined;
+    let statusCode: number | undefined;
+    let ttfbMs: number | undefined;
+    let contentLength: string | undefined;
+    let bytesReceived = 0;
+
+    let settled = false;
+    let hardTimer: NodeJS.Timeout | undefined;
+    let req: http.ClientRequest | undefined;
+
+    const buildDiagnostics = (causeLabel: string, currentPhase: PlexRequestPhase, elapsedMs: number) => {
+      const lines = [
+        `URL: ${url}`,
+        `Phase: ${currentPhase}`,
+        `Elapsed: ${elapsedMs}ms / limit ${timeoutMs}ms (attempt ${attempt}/${maxAttempts})`,
+        `DNS: ${
+          dnsError
+            ? `error (${dnsError})`
+            : resolvedAddress
+              ? `${resolvedAddress}${lookupMs !== undefined ? ` in ${lookupMs}ms` : ''}`
+              : 'pending'
+        }`,
+        `TCP: ${connectMs !== undefined ? `connected in ${connectMs}ms` : 'not connected'}`,
+      ];
+      if (isHttps) {
+        lines.push(`TLS: ${tlsMs !== undefined ? `completed in ${tlsMs}ms` : 'not completed'}`);
+      }
+      if (statusCode !== undefined) {
+        lines.push(
+          `HTTP: ${statusCode}${ttfbMs !== undefined ? ` (TTFB ${ttfbMs}ms)` : ''} | Content-Length: ${contentLength ?? 'unknown'}`
+        );
+      } else {
+        lines.push('HTTP: no response headers received');
+      }
+      lines.push(`Body: ${bytesReceived} bytes received`);
+      lines.push(`Cause: ${causeLabel}`);
+      return lines.join('\n');
+    };
+
+    const fail = (
+      message: string,
+      opts: {
+        phase: PlexRequestPhase;
+        elapsedMs: number;
+        statusCode?: number;
+        errorCode?: string;
+        causeLabel: string;
+        retryable?: boolean;
+      }
+    ) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
+      reject(
+        new PlexRequestError(message, {
+          phase: opts.phase,
+          elapsedMs: opts.elapsedMs,
+          statusCode: opts.statusCode,
+          errorCode: opts.errorCode,
+          diagnostics: buildDiagnostics(opts.causeLabel, opts.phase, opts.elapsedMs),
+          retryable: opts.retryable,
+        })
+      );
+    };
+
+    const succeed = (data: T) => {
+      if (settled) return;
+      settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
+      resolve(data);
+    };
+
+    const formatTransportFailure = (err: unknown, capturedPhase: PlexRequestPhase) => {
+      const elapsedMs = Date.now() - startMs;
+      const errObj = (err && typeof err === 'object' ? err : {}) as {
+        name?: string;
+        code?: string;
+        message?: string;
+        cause?: { code?: string; message?: string };
+      };
+      const errorCode = getErrorCode(err) || undefined;
+      const causeLabel = [
+        errObj.name || 'Error',
+        errorCode ? `[${errorCode}]` : '',
+        errObj.message || String(err),
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      if (isTimeoutError(err)) {
+        const sec = Math.max(1, Math.round(timeoutMs / 1000));
+        const connParts: string[] = [];
+        if (lookupMs !== undefined) connParts.push(`DNS ${lookupMs}ms`);
+        if (connectMs !== undefined) connParts.push(`TCP ${connectMs}ms`);
+        if (tlsMs !== undefined) connParts.push(`TLS ${tlsMs}ms`);
+        const connSummary = connParts.length > 0 ? connParts.join(', ') : `${elapsedMs}ms`;
+
+        let msg: string;
+        if (capturedPhase === 'dns_lookup') {
+          msg = `Request to Plex timed out after ${sec}s during DNS lookup for ${parsed.hostname} (${url}). Check Docker container DNS or use your server's LAN IP instead of *.plex.direct, or increase PLEX_TIMEOUT_MS.`;
+        } else if (capturedPhase === 'tcp_connect') {
+          msg = `Request to Plex timed out after ${sec}s during TCP connect to ${parsed.host} (${url}). Verify Plex is reachable from the container (use your server's LAN IP instead of localhost) or increase PLEX_TIMEOUT_MS.`;
+        } else if (capturedPhase === 'tls_handshake') {
+          msg = `Request to Plex timed out after ${sec}s during TLS handshake with ${parsed.host} (${url}). Try http://<LAN-IP>:32400 (LAN IP) or verify Plex secure connections, or increase PLEX_TIMEOUT_MS.`;
+        } else if (capturedPhase === 'reading_body') {
+          msg = `Request to Plex timed out after ${sec}s while reading response body (${url}) — received ${bytesReceived} of ${contentLength ?? 'unknown'} bytes after HTTP ${statusCode ?? '?'} in ${ttfbMs ?? elapsedMs}ms.`;
+        } else {
+          msg = `Request to Plex timed out after ${sec}s while waiting for Plex to respond (${url}). Connected in ${connSummary}, so Plex's server/database is slow or busy handling this query (try your LAN IP http://<ip>:32400, check Plex CPU/disk, or increase PLEX_TIMEOUT_MS).`;
+        }
+
+        fail(msg, { phase: capturedPhase, elapsedMs, statusCode, errorCode: errorCode || 'TIMEOUT', causeLabel, retryable: false });
+        return;
+      }
+
+      if ((errorCode || '').toUpperCase() === 'ERR_TLS_CERT_ALTNAME_INVALID') {
+        fail(
+          `TLS certificate mismatch (${errorCode}) for ${url}. Plex's SSL certificate is issued for *.plex.direct, not raw IP addresses. Use http:// instead (e.g. http://192.168.1.12:32400) or pick your https://*.plex.direct:32400 URL via "Sign in with Plex".`,
+          { phase: capturedPhase, elapsedMs, statusCode, errorCode, causeLabel, retryable: false }
+        );
+        return;
+      }
+
+      if (isTransientSocketError(err)) {
+        const code = errorCode || 'UND_ERR_SOCKET';
+        fail(
+          `Plex closed the connection unexpectedly (${code}) for ${url}. If this happens on every request, check Plex → Settings → Network → Secure connections (try https:// if set to Required) or reduce concurrent server load.`,
+          { phase: capturedPhase, elapsedMs, statusCode, errorCode: code, causeLabel, retryable: true }
+        );
+        return;
+      }
+
+      const detail = errorCode || errObj.cause?.message || errObj.message;
+      fail(detail ? `Could not reach Plex (${url}): ${detail}` : `Could not reach Plex (${url}).`, {
+        phase: capturedPhase,
+        elapsedMs,
+        statusCode,
+        errorCode,
+        causeLabel,
+        retryable: false,
+      });
+    };
+
+    req = transport.request(
+      parsed,
+      {
+        method: 'GET',
+        agent: false,
+        headers,
+      },
+      (res) => {
+        statusCode = res.statusCode ?? 0;
+        ttfbMs = Date.now() - startMs;
+        const rawLen = res.headers['content-length'];
+        contentLength = Array.isArray(rawLen) ? rawLen[0] : rawLen;
+
+        // Follow redirects (up to 3 hops)
+        if (
+          (statusCode === 301 || statusCode === 302 || statusCode === 307 || statusCode === 308) &&
+          res.headers.location &&
+          redirectDepth < 3
+        ) {
+          const nextUrl = new URL(res.headers.location, parsed).toString();
+          res.resume();
+          if (hardTimer) clearTimeout(hardTimer);
+          settled = true;
+          requestHttpJsonOnce<T>(nextUrl, headers, timeoutMs, attempt, maxAttempts, redirectDepth + 1)
+            .then(resolve, reject);
+          return;
+        }
+
+        phase = 'reading_body';
+        const chunks: Buffer[] = [];
+        let ended = false;
+
+        res.on('data', (chunk: Buffer) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytesReceived += buf.length;
+          chunks.push(buf);
+        });
+
+        res.on('end', () => {
+          ended = true;
+          if (settled) return;
+          const elapsedMs = Date.now() - startMs;
+
+          let bodyBuf = Buffer.concat(chunks);
+          const encoding = String(res.headers['content-encoding'] || '').toLowerCase();
+          try {
+            if (encoding === 'gzip' && bodyBuf.length > 0) {
+              bodyBuf = zlib.gunzipSync(bodyBuf);
+            } else if (encoding === 'deflate' && bodyBuf.length > 0) {
+              bodyBuf = zlib.inflateSync(bodyBuf);
+            }
+          } catch (zErr) {
+            fail(`Failed to decompress Plex response (${encoding}) for ${url}.`, {
+              phase: 'reading_body',
+              elapsedMs,
+              statusCode,
+              causeLabel: zErr instanceof Error ? zErr.message : String(zErr),
+              retryable: false,
+            });
+            return;
+          }
+
+          const bodyText = bodyBuf.toString('utf8');
+
+          if (statusCode === 401) {
+            fail('Unauthorized (401): Invalid or expired Plex token.', {
+              phase: 'http_error',
+              elapsedMs,
+              statusCode: 401,
+              causeLabel: 'HTTP 401 Unauthorized',
+              retryable: false,
+            });
+            return;
+          }
+
+          if (!statusCode || statusCode < 200 || statusCode >= 300) {
+            const snippet = stripHtml(bodyText).slice(0, 160);
+            fail(
+              `Plex request failed (${statusCode})${snippet ? `: ${snippet}` : ''} for ${parsed.pathname}${parsed.search}`,
+              {
+                phase: 'http_error',
+                elapsedMs,
+                statusCode,
+                causeLabel: `HTTP ${statusCode}${snippet ? ` — ${snippet}` : ''}`,
+                retryable: statusCode === 503,
+              }
+            );
+            return;
+          }
+
+          phase = 'parsing_json';
+          try {
+            const data = JSON.parse(bodyText) as T;
+            succeed(data);
+          } catch (parseErr) {
+            const preview = stripHtml(bodyText).slice(0, 160);
+            fail(`Plex returned invalid JSON for ${url}.`, {
+              phase: 'parsing_json',
+              elapsedMs,
+              statusCode,
+              causeLabel: `${parseErr instanceof Error ? parseErr.message : String(parseErr)}${preview ? ` | Body preview: ${preview}` : ''}`,
+              retryable: false,
+            });
+          }
+        });
+
+        res.on('close', () => {
+          if (ended || settled) return;
+          formatTransportFailure(new Error('other side closed'), phase);
+        });
+
+        res.on('error', (err) => {
+          if (settled) return;
+          formatTransportFailure(err, phase);
+        });
+      }
+    );
+
+    req.on('socket', (socket) => {
+      socket.on('lookup', (err, address, family) => {
+        lookupMs = Date.now() - startMs;
+        if (err) {
+          dnsError = `${err.name}: ${err.message}`;
+          return;
+        }
+        if (address) {
+          resolvedAddress = `${address}${family ? ` (IPv${family})` : ''}`;
+        }
+        if (phase === 'dns_lookup') {
+          phase = 'tcp_connect';
+        }
+      });
+
+      socket.on('connect', () => {
+        connectMs = Date.now() - startMs;
+        phase = isHttps ? 'tls_handshake' : 'waiting_headers';
+      });
+
+      if (isHttps) {
+        socket.on('secureConnect', () => {
+          tlsMs = Date.now() - startMs;
+          phase = 'waiting_headers';
+        });
+      }
+    });
+
+    hardTimer = setTimeout(() => {
+      const capturedPhase = phase;
+      const timeoutErr = Object.assign(new Error(`Timeout after ${timeoutMs}ms`), {
+        name: 'TimeoutError',
+      });
+      formatTransportFailure(timeoutErr, capturedPhase);
+      req?.destroy();
+    }, timeoutMs);
+
+    req.on('error', (err) => {
+      if (settled) return;
+      formatTransportFailure(err, phase);
+    });
+
+    req.end();
+  });
 }
 
 async function fetchWithRetry(
@@ -187,6 +577,7 @@ interface RawMetadata {
   childCount?: number;
   Genre?: Array<{ tag?: string }>;
   Guid?: Array<{ id?: string }>;
+  guid?: string;
   Media?: RawMedia[];
   // Episode-specific fields
   grandparentRatingKey?: string | number;
@@ -206,7 +597,6 @@ interface RawDirectory {
 function buildHeaders(clientId: string, token?: string): Record<string, string> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
-    Connection: 'close',
     'X-Plex-Product': PLEX_PRODUCT,
     'X-Plex-Version': PLEX_VERSION,
     'X-Plex-Client-Identifier': clientId,
@@ -301,7 +691,13 @@ function mapRawToMediaItem(raw: RawMetadata, section: { key: string; title: stri
     leafCount: raw.leafCount !== undefined ? Number(raw.leafCount) : undefined,
     childCount: raw.childCount !== undefined ? Number(raw.childCount) : undefined,
     genres: (Array.isArray(raw.Genre) ? raw.Genre : []).map((g) => g.tag || '').filter(Boolean),
-    guids: (Array.isArray(raw.Guid) ? raw.Guid : []).map((g) => g.id || '').filter(Boolean),
+    guids: (() => {
+      const list = (Array.isArray(raw.Guid) ? raw.Guid : []).map((g) => g.id || '').filter(Boolean);
+      if (list.length === 0 && typeof raw.guid === 'string' && raw.guid.trim()) {
+        list.push(raw.guid.trim());
+      }
+      return list;
+    })(),
     libraryKey: section.key,
     libraryTitle: section.title,
     totalSize,
@@ -335,7 +731,13 @@ function mapRawToEpisode(raw: RawMetadata, section: { key: string; title: string
     totalSize,
     highestResolution: highestResolutionOf(media),
     hasDuplicates: media.length > 1,
-    guids: (Array.isArray(raw.Guid) ? raw.Guid : []).map((g) => g.id || '').filter(Boolean),
+    guids: (() => {
+      const list = (Array.isArray(raw.Guid) ? raw.Guid : []).map((g) => g.id || '').filter(Boolean);
+      if (list.length === 0 && typeof raw.guid === 'string' && raw.guid.trim()) {
+        list.push(raw.guid.trim());
+      }
+      return list;
+    })(),
     media,
   };
 }
@@ -527,45 +929,83 @@ export class PlexClient {
   private async requestJson<T>(endpoint: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
     const effectiveTimeout = this.timeoutMs ?? timeoutMs;
     const url = `${this.serverUrl}${endpoint}`;
-    let res: Response;
-    try {
-      res = await fetchWithRetry(
-        url,
-        { headers: buildHeaders(this.clientId, this.token) },
-        effectiveTimeout,
-        2
-      );
-    } catch (err) {
-      throw formatFetchError(err, url, effectiveTimeout);
-    }
+    const headers = buildHeaders(this.clientId, this.token);
+    const socketBackoffMs = [250, 650];
+    const busyBackoffMs = [1000, 2500];
+    const maxRetries = 2;
 
-    if (res.status === 401) {
-      throw new Error('Unauthorized (401): Invalid or expired Plex token.');
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await requestHttpJsonOnce<T>(
+          url,
+          headers,
+          effectiveTimeout,
+          attempt + 1,
+          maxRetries + 1
+        );
+      } catch (err) {
+        lastErr = err;
+        if (err instanceof PlexRequestError && err.retryable && attempt < maxRetries) {
+          const wait =
+            err.statusCode === 503
+              ? (busyBackoffMs[attempt] ?? 2500)
+              : (socketBackoffMs[attempt] ?? 650);
+          await new Promise((r) => setTimeout(r, wait));
+          continue;
+        }
+        throw err;
+      }
     }
-    if (!res.ok) {
-      throw new Error(`Plex request failed (${res.status}) for ${endpoint}`);
-    }
-    return (await res.json()) as T;
+    throw lastErr;
   }
 
   private async fetchPaginatedMetadata(
     endpoint: string,
     pageSize = METADATA_PAGE_SIZE,
-    onProgress?: (info: { fetched: number; total?: number }) => void
+    onProgress?: (info: { fetched: number; total?: number }) => void,
+    onWarning?: (message: string, details?: string) => void
   ): Promise<RawMetadata[]> {
     const collected: RawMetadata[] = [];
-    const sep = endpoint.includes('?') ? '&' : '?';
+    let activeEndpoint = endpoint;
+    let hasIncludeGuids = /[?&]includeGuids=1(?:&|$)/.test(activeEndpoint);
     let start = 0;
 
     while (true) {
-      const pagedEndpoint = `${endpoint}${sep}X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`;
-      const data = await this.requestJson<
-        PlexMediaContainer<{
-          Metadata?: RawMetadata[];
-          totalSize?: number;
-          size?: number;
-        }>
-      >(pagedEndpoint, SCAN_TIMEOUT_MS);
+      const sep = activeEndpoint.includes('?') ? '&' : '?';
+      const pagedEndpoint = `${activeEndpoint}${sep}X-Plex-Container-Start=${start}&X-Plex-Container-Size=${pageSize}`;
+      const attemptTimeout =
+        hasIncludeGuids && start === 0
+          ? (this.timeoutMs ?? Math.min(SCAN_TIMEOUT_MS, 45_000))
+          : SCAN_TIMEOUT_MS;
+
+      let data: PlexMediaContainer<{
+        Metadata?: RawMetadata[];
+        totalSize?: number;
+        size?: number;
+      }>;
+
+      try {
+        data = await this.requestJson(pagedEndpoint, attemptTimeout);
+      } catch (err) {
+        if (
+          hasIncludeGuids &&
+          start === 0 &&
+          err instanceof PlexRequestError &&
+          err.phase === 'waiting_headers' &&
+          isTimeoutError(err)
+        ) {
+          onWarning?.(
+            `Plex timed out on includeGuids=1 after ${Math.round(err.elapsedMs / 1000)}s — retrying without includeGuids for faster scanning.`,
+            err.diagnostics
+          );
+          activeEndpoint = stripIncludeGuidsParam(activeEndpoint);
+          hasIncludeGuids = false;
+          start = 0;
+          continue;
+        }
+        throw err;
+      }
 
       const container = data.MediaContainer;
       const items = Array.isArray(container?.Metadata) ? container.Metadata : [];
@@ -638,6 +1078,7 @@ export class PlexClient {
         machineIdentifier: '',
         libraries: [],
         error: err instanceof Error ? err.message : 'Unable to connect to Plex server.',
+        diagnostics: err instanceof PlexRequestError ? err.diagnostics : undefined,
       };
     }
   }
@@ -661,19 +1102,22 @@ export class PlexClient {
 
   async getMoviesInSection(
     section: LibrarySection,
-    onProgress?: (info: { fetched: number; total?: number }) => void
+    onProgress?: (info: { fetched: number; total?: number }) => void,
+    onWarning?: (message: string, details?: string) => void
   ): Promise<MediaItem[]> {
     const items = await this.fetchPaginatedMetadata(
       `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
       METADATA_PAGE_SIZE,
-      onProgress
+      onProgress,
+      onWarning
     );
     return items.map((raw) => mapRawToMediaItem(raw, section, 'movie'));
   }
 
   async getShowsAndEpisodesInSection(
     section: LibrarySection,
-    onProgress?: (info: { phase: 'shows' | 'episodes'; fetched: number; total?: number }) => void
+    onProgress?: (info: { phase: 'shows' | 'episodes'; fetched: number; total?: number }) => void,
+    onWarning?: (message: string, details?: string) => void
   ): Promise<{
     shows: MediaItem[];
     episodes: EpisodeItem[];
@@ -682,12 +1126,14 @@ export class PlexClient {
     const rawShows = await this.fetchPaginatedMetadata(
       `/library/sections/${encodeURIComponent(section.key)}/all?includeGuids=1`,
       METADATA_PAGE_SIZE,
-      onProgress ? (info) => onProgress({ phase: 'shows', ...info }) : undefined
+      onProgress ? (info) => onProgress({ phase: 'shows', ...info }) : undefined,
+      onWarning
     );
     const rawEpisodes = await this.fetchPaginatedMetadata(
       `/library/sections/${encodeURIComponent(section.key)}/all?type=4`,
       METADATA_PAGE_SIZE,
-      onProgress ? (info) => onProgress({ phase: 'episodes', ...info }) : undefined
+      onProgress ? (info) => onProgress({ phase: 'episodes', ...info }) : undefined,
+      onWarning
     );
 
     const shows = rawShows.map((raw) => mapRawToMediaItem(raw, section, 'show'));
@@ -851,6 +1297,7 @@ export class PlexClient {
           method: 'GET',
           headers: {
             ...buildHeaders(this.clientId, this.token),
+            Connection: 'close',
             Range: `bytes=0-${maxBytes - 1}`,
           },
         },

@@ -221,18 +221,32 @@ async function buildSnapshot(
           message: `Scanning "${section.title}"...`,
         });
 
-        if (section.type === 'movie') {
-          const items = await client.getMoviesInSection(section, ({ fetched, total }) => {
-            const frac = total && total > 0 ? Math.min(1, fetched / total) : 0.5;
-            setScanProgress({
-              percent: Math.round(basePct + frac * perLib),
-              fetchedItems: fetched,
-              totalItems: total,
-              message: total
-                ? `Scanning "${section.title}" (${fetched.toLocaleString()} / ${total.toLocaleString()} movies)...`
-                : `Scanning "${section.title}" (${fetched.toLocaleString()} movies)...`,
-            });
+        const onWarning = (message: string, details?: string) => {
+          recordErrorLog({
+            level: 'warn',
+            source: 'scan',
+            message,
+            endpoint: `/library/sections/${section.key}/all`,
+            details,
           });
+        };
+
+        if (section.type === 'movie') {
+          const items = await client.getMoviesInSection(
+            section,
+            ({ fetched, total }) => {
+              const frac = total && total > 0 ? Math.min(1, fetched / total) : 0.5;
+              setScanProgress({
+                percent: Math.round(basePct + frac * perLib),
+                fetchedItems: fetched,
+                totalItems: total,
+                message: total
+                  ? `Scanning "${section.title}" (${fetched.toLocaleString()} / ${total.toLocaleString()} movies)...`
+                  : `Scanning "${section.title}" (${fetched.toLocaleString()} movies)...`,
+              });
+            },
+            onWarning
+          );
           movies.push(...items);
         } else {
           const { shows: sectionShows, episodes } = await client.getShowsAndEpisodesInSection(
@@ -250,7 +264,8 @@ async function buildSnapshot(
                   ? `Scanning "${section.title}" ${label} (${fetched.toLocaleString()} / ${total.toLocaleString()})...`
                   : `Scanning "${section.title}" ${label} (${fetched.toLocaleString()})...`,
               });
-            }
+            },
+            onWarning
           );
           shows.push(...sectionShows);
           for (const ep of episodes) {

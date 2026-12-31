@@ -278,6 +278,7 @@ export interface PlexTestResult {
   libraries: LibrarySection[];
   allowMediaDeletion?: boolean | null;
   error?: string;
+  diagnostics?: string;
 }
 
 export interface DriveStorageBreakdown {
