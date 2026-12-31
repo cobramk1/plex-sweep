@@ -36,7 +36,12 @@ import {
   isDemoCorruptRatingKey,
 } from './demoData';
 import { findMovieDuplicates, findShowDuplicates, resolutionRank } from './duplicateEngine';
-import { auditMetadataHealth, inspectVideoHeader } from './playbackEngine';
+import {
+  auditMetadataHealth,
+  evaluateMovieRuntime,
+  getFileDurationMs,
+  inspectVideoHeader,
+} from './playbackEngine';
 import { PlexClient } from './plexClient';
 import { computeDriveBreakdown } from './storageEngine';
 
@@ -1010,6 +1015,7 @@ interface ProbeTarget {
   thumb?: string;
   libraryKey: string;
   libraryTitle: string;
+  expectedDurationMs?: number;
   version: MediaVersion;
 }
 
@@ -1017,7 +1023,8 @@ function buildProbeIssue(
   target: ProbeTarget,
   severity: 'unplayable' | 'warning',
   code: PlaybackIssue['code'],
-  reason: string
+  reason: string,
+  extra?: { fileDurationMs?: number; expectedDurationMs?: number }
 ): PlaybackIssue {
   return {
     id: `${target.kind}:${target.ratingKey}:${target.mediaId ?? ''}:${code}`,
@@ -1036,6 +1043,8 @@ function buildProbeIssue(
     videoResolution: target.version.videoResolution,
     videoCodec: target.version.videoCodec,
     container: target.version.container,
+    fileDurationMs: extra?.fileDurationMs,
+    expectedDurationMs: extra?.expectedDurationMs,
     severity,
     code,
     reason,
@@ -1055,6 +1064,9 @@ function collectProbeTargets(
     for (const movie of snap.movies) {
       if (libraryKey !== 'all' && movie.libraryKey !== libraryKey) continue;
       const multi = movie.media.length > 1;
+      const expectedDurationMs =
+        Math.max(movie.duration || 0, ...movie.media.map((v) => getFileDurationMs(v) || 0)) ||
+        undefined;
       movie.media.forEach((version, idx) => {
         targets.push({
           mediaType: 'movie',
@@ -1068,6 +1080,7 @@ function collectProbeTargets(
           thumb: movie.thumb,
           libraryKey: movie.libraryKey,
           libraryTitle: movie.libraryTitle,
+          expectedDurationMs,
           version,
         });
       });
@@ -1210,6 +1223,17 @@ async function probeSingleTarget(
         'transcode_rejected',
         decision.reason || 'Plex transcoder rejected playback for this item.'
       );
+    }
+  }
+
+  if (target.mediaType === 'movie') {
+    const fileDurationMs = getFileDurationMs(target.version);
+    const runtimeIssue = evaluateMovieRuntime(fileDurationMs, target.expectedDurationMs);
+    if (runtimeIssue) {
+      return buildProbeIssue(target, runtimeIssue.severity, 'runtime_mismatch', runtimeIssue.reason, {
+        fileDurationMs,
+        expectedDurationMs: runtimeIssue.expectedDurationMs,
+      });
     }
   }
 

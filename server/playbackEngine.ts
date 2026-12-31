@@ -18,6 +18,69 @@ export interface HeaderCheckResult {
   reason?: string;
 }
 
+export function formatRuntimeMs(ms: number): string {
+  const totalSeconds = Math.max(0, Math.round(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  }
+  if (minutes >= 10) {
+    return `${minutes}m`;
+  }
+  if (minutes > 0) {
+    return `${minutes}m ${String(seconds).padStart(2, '0')}s`;
+  }
+  return `${seconds}s`;
+}
+
+export function getFileDurationMs(version: MediaVersion): number | undefined {
+  if (version.duration && version.duration > 0) {
+    return version.duration;
+  }
+  const partSum = (version.parts || []).reduce(
+    (sum, p) => sum + (p.duration && p.duration > 0 ? p.duration : 0),
+    0
+  );
+  return partSum > 0 ? partSum : undefined;
+}
+
+export function evaluateMovieRuntime(
+  fileDurationMs: number | undefined,
+  posterDurationMs: number | undefined,
+  siblingMaxDurationMs?: number
+): { severity: PlaybackIssueSeverity; reason: string; expectedDurationMs?: number } | null {
+  if (!fileDurationMs || fileDurationMs <= 0) return null;
+
+  const expected = Math.max(posterDurationMs || 0, siblingMaxDurationMs || 0) || undefined;
+
+  if (expected && expected >= 15 * 60_000) {
+    if (fileDurationMs < expected * 0.7 && expected - fileDurationMs >= 10 * 60_000) {
+      return {
+        severity: fileDurationMs < 5 * 60_000 ? 'unplayable' : 'warning',
+        expectedDurationMs: expected,
+        reason: `Play length (${formatRuntimeMs(fileDurationMs)}) is much shorter than poster runtime (${formatRuntimeMs(expected)}) — likely a truncated file or sample.`,
+      };
+    }
+    if (fileDurationMs > expected * 1.4 && fileDurationMs - expected >= 20 * 60_000) {
+      return {
+        severity: 'warning',
+        expectedDurationMs: expected,
+        reason: `Play length (${formatRuntimeMs(fileDurationMs)}) is much longer than poster runtime (${formatRuntimeMs(expected)}) — possible wrong file or bad container timestamps.`,
+      };
+    }
+  } else if (fileDurationMs < 15 * 60_000) {
+    return {
+      severity: 'warning',
+      expectedDurationMs: expected,
+      reason: `Very short movie play length (${formatRuntimeMs(fileDurationMs)}) — may be a sample, trailer, or truncated file.`,
+    };
+  }
+
+  return null;
+}
+
 export function inspectVideoHeader(
   buf: Buffer,
   filePath: string,
@@ -267,6 +330,10 @@ function buildIssue(params: {
   libraryKey: string;
   libraryTitle: string;
   version?: MediaVersion;
+  videoCodec?: string;
+  container?: string;
+  fileDurationMs?: number;
+  expectedDurationMs?: number;
   severity: PlaybackIssueSeverity;
   code: PlaybackIssueCode;
   reason: string;
@@ -290,6 +357,8 @@ function buildIssue(params: {
     videoResolution: params.version?.videoResolution || 'Unknown',
     videoCodec: params.version?.videoCodec,
     container: params.version?.container,
+    fileDurationMs: params.fileDurationMs,
+    expectedDurationMs: params.expectedDurationMs,
     severity: params.severity,
     code: params.code,
     reason: params.reason,
@@ -311,7 +380,9 @@ function inspectVersionMetadata(
   },
   version: MediaVersion,
   hasMultipleVersions: boolean,
-  checkedAt: string
+  checkedAt: string,
+  posterDurationMs?: number,
+  siblingMaxDurationMs?: number
 ): PlaybackIssue | null {
   const kind: 'item' | 'media' = hasMultipleVersions ? 'media' : 'item';
   const mediaId = hasMultipleVersions ? version.id : undefined;
@@ -390,6 +461,30 @@ function inspectVersionMetadata(
     });
   }
 
+  if (mediaType === 'movie') {
+    const fileDurationMs = getFileDurationMs(version);
+    const runtimeIssue = evaluateMovieRuntime(
+      fileDurationMs,
+      posterDurationMs,
+      siblingMaxDurationMs
+    );
+    if (runtimeIssue) {
+      return buildIssue({
+        ...itemMeta,
+        mediaType,
+        kind,
+        mediaId,
+        version,
+        fileDurationMs,
+        expectedDurationMs: runtimeIssue.expectedDurationMs,
+        severity: runtimeIssue.severity,
+        code: 'runtime_mismatch',
+        reason: runtimeIssue.reason,
+        checkedAt,
+      });
+    }
+  }
+
   return null;
 }
 
@@ -427,8 +522,20 @@ export function auditMetadataHealth(
     }
 
     const multi = movie.media.length > 1;
+    const siblingMaxDurationMs = Math.max(
+      0,
+      ...movie.media.map((v) => getFileDurationMs(v) || 0)
+    );
     for (const version of movie.media) {
-      const issue = inspectVersionMetadata('movie', meta, version, multi, checkedAt);
+      const issue = inspectVersionMetadata(
+        'movie',
+        meta,
+        version,
+        multi,
+        checkedAt,
+        movie.duration,
+        siblingMaxDurationMs
+      );
       if (issue) issues.push(issue);
     }
   }

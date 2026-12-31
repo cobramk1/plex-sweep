@@ -413,6 +413,7 @@ export function Library({
                           videoCodec: item.media[0]?.videoCodec,
                           audioCodec: item.media[0]?.audioCodec,
                           container: item.media[0]?.container,
+                          expectedDurationMs: item.duration,
                         });
                       }}
                       aria-label={`Play ${item.title}`}
@@ -550,6 +551,7 @@ export function Library({
                                       videoCodec: item.media[0]?.videoCodec,
                                       audioCodec: item.media[0]?.audioCodec,
                                       container: item.media[0]?.container,
+                                      expectedDurationMs: item.duration,
                                     });
                                   }}
                                   className="inline-flex items-center gap-1 rounded-md border border-indigo-400/30 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/25"

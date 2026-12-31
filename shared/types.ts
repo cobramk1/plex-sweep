@@ -333,7 +333,8 @@ export type PlaybackIssueCode =
   | 'transcode_rejected'
   | 'unanalyzed'
   | 'unsupported_format'
-  | 'no_media';
+  | 'no_media'
+  | 'runtime_mismatch';
 
 export interface PlaybackIssue {
   id: string;
@@ -352,6 +353,8 @@ export interface PlaybackIssue {
   videoResolution: string;
   videoCodec?: string;
   container?: string;
+  fileDurationMs?: number;
+  expectedDurationMs?: number;
   severity: PlaybackIssueSeverity;
   code: PlaybackIssueCode;
   reason: string;

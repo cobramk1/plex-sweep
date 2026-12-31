@@ -109,6 +109,7 @@ export function formatContainer(container?: string, filePath?: string): string {
 
 export interface BrowserPlaybackPlan {
   recommendedMode: 'direct' | 'transcode';
+  preferHevcHls: boolean;
   reason: string;
   videoLabel: string;
   audioLabel: string;
@@ -120,6 +121,8 @@ export function getBrowserPlaybackPlan(input: {
   filePath?: string;
   videoCodec?: string;
   audioCodec?: string;
+  browserSupportsHevc?: boolean;
+  browserSupportsAv1?: boolean;
 }): BrowserPlaybackPlan {
   const cKey = norm(input.container) || extFromPath(input.filePath);
   const vKey = norm(input.videoCodec);
@@ -133,11 +136,21 @@ export function getBrowserPlaybackPlan(input: {
   const videoLabel = videoInfo?.label || (vKey ? input.videoCodec!.toUpperCase() : 'Unknown');
   const audioLabel = audioInfo?.label || (aKey ? input.audioCodec!.toUpperCase() : 'Unknown');
 
+  const isHevc = vKey === 'hevc' || vKey === 'h265';
+  const isAv1 = vKey === 'av1';
+  const hevcOk = isHevc && input.browserSupportsHevc === true;
+  const av1Supported = input.browserSupportsAv1 !== false;
+  const videoSupported = hevcOk
+    ? true
+    : isAv1
+      ? av1Supported
+      : Boolean(videoInfo?.browserDirectPlay);
+
   const reasons: string[] = [];
   if (!containerInfo?.browserDirectPlay) {
     reasons.push(containerLabel);
   }
-  if (vKey && !videoInfo?.browserDirectPlay) {
+  if (vKey && !videoSupported) {
     reasons.push(videoLabel);
   }
   if (aKey && !audioInfo?.browserDirectPlay) {
@@ -147,7 +160,19 @@ export function getBrowserPlaybackPlan(input: {
   if (reasons.length === 0 && containerInfo?.browserDirectPlay) {
     return {
       recommendedMode: 'direct',
+      preferHevcHls: false,
       reason: `Direct Play ready (${containerLabel}${vKey ? ` · ${videoLabel}` : ''}${aKey ? ` · ${audioLabel}` : ''})`,
+      videoLabel,
+      audioLabel,
+      containerLabel,
+    };
+  }
+
+  if (hevcOk) {
+    return {
+      recommendedMode: 'transcode',
+      preferHevcHls: true,
+      reason: 'Direct-streaming HEVC (H.265) → fMP4 HLS (transcoding container/audio)',
       videoLabel,
       audioLabel,
       containerLabel,
@@ -156,6 +181,7 @@ export function getBrowserPlaybackPlan(input: {
 
   return {
     recommendedMode: 'transcode',
+    preferHevcHls: false,
     reason: `Transcoding ${reasons.join(' + ') || 'stream'} → HLS H.264/AAC`,
     videoLabel,
     audioLabel,

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ExternalLink,
   FlaskConical,
+  Loader2,
   Play,
   RefreshCw,
   X,
@@ -21,7 +22,21 @@ export interface PlayTarget {
   videoCodec?: string;
   audioCodec?: string;
   container?: string;
+  expectedDurationMs?: number;
 }
+
+function formatRuntimeShort(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if (m >= 10) return `${m}m`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s}s`;
+}
+
+type PlaybackMode = 'direct' | 'hls' | 'mp4-transcode';
 
 interface VideoPlayerModalProps {
   target: PlayTarget | null;
@@ -53,14 +68,40 @@ export function VideoPlayerModal({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const activeSessionRef = useRef<string>('');
-  const nativeHlsFallbackRef = useRef(false);
+  const triedMp4FallbackRef = useRef(false);
 
   const [modeOverride, setModeOverride] = useState<{
     key: string;
-    mode: 'direct' | 'transcode';
+    mode: PlaybackMode;
+  } | null>(null);
+  const [hevcOverride, setHevcOverride] = useState<{
+    key: string;
+    enabled: boolean;
   } | null>(null);
   const [mediaError, setMediaError] = useState<string | null>(null);
+  const [isBuffering, setIsBuffering] = useState(false);
+  const [actualDurationMs, setActualDurationMs] = useState<number | undefined>(undefined);
   const [nonce, setNonce] = useState(0);
+
+  const capabilities = useMemo(() => {
+    if (typeof document === 'undefined') {
+      return {
+        browserSupportsHevc: false,
+        browserSupportsAv1: true,
+        supportsNativeHls: false,
+      };
+    }
+    const probe = document.createElement('video');
+    const browserSupportsHevc = Boolean(
+      probe.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') ||
+        probe.canPlayType('video/mp4; codecs="hev1.1.6.L93.B0"')
+    );
+    const browserSupportsAv1 = Boolean(
+      probe.canPlayType('video/mp4; codecs="av01.0.08M.08"')
+    );
+    const supportsNativeHls = probe.canPlayType('application/vnd.apple.mpegurl') !== '';
+    return { browserSupportsHevc, browserSupportsAv1, supportsNativeHls };
+  }, []);
 
   const targetKey = target ? `${target.ratingKey}:${target.mediaId ?? ''}` : '';
 
@@ -72,18 +113,28 @@ export function VideoPlayerModal({
             filePath: target.filePath,
             videoCodec: target.videoCodec,
             audioCodec: target.audioCodec,
+            browserSupportsHevc: capabilities.browserSupportsHevc,
+            browserSupportsAv1: capabilities.browserSupportsAv1,
           })
         : null,
-    [target]
+    [target, capabilities.browserSupportsHevc, capabilities.browserSupportsAv1]
   );
 
-  const mode: 'direct' | 'transcode' =
-    modeOverride && modeOverride.key === targetKey
-      ? modeOverride.mode
-      : (plan?.recommendedMode ?? 'transcode');
+  const defaultMode: PlaybackMode =
+    plan?.recommendedMode === 'direct' ? 'direct' : 'hls';
+
+  const mode: PlaybackMode =
+    modeOverride && modeOverride.key === targetKey ? modeOverride.mode : defaultMode;
+
+  const allowHevcHls: boolean =
+    hevcOverride && hevcOverride.key === targetKey
+      ? hevcOverride.enabled
+      : Boolean(plan?.preferHevcHls);
 
   useEffect(() => {
     setMediaError(null);
+    setActualDurationMs(undefined);
+    triedMp4FallbackRef.current = false;
   }, [targetKey]);
 
   useEffect(() => {
@@ -95,7 +146,7 @@ export function VideoPlayerModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [target, onClose]);
 
-  // Attach HLS.js (or native HLS / Direct Play) whenever target, mode, or nonce changes
+  // Attach Direct Play, Safari Native HLS / hls.js, or progressive MP4 transcode
   useEffect(() => {
     if (!target || demoMode) return;
     const video = videoRef.current;
@@ -111,7 +162,7 @@ export function VideoPlayerModal({
       activeSessionRef.current = '';
     }
     setMediaError(null);
-    nativeHlsFallbackRef.current = false;
+    setIsBuffering(true);
 
     if (mode === 'direct') {
       const params = new URLSearchParams({
@@ -129,16 +180,48 @@ export function VideoPlayerModal({
       };
     }
 
-    // HLS Transcode mode supporting all Plex video, audio & container codecs
+    if (mode === 'mp4-transcode') {
+      const params = new URLSearchParams({
+        ratingKey: target.ratingKey,
+        mode: 'transcode',
+        _t: String(nonce),
+      });
+      if (target.mediaId) params.set('mediaId', target.mediaId);
+      video.src = `/api/plex/stream?${params.toString()}`;
+      video.load();
+      void video.play().catch(() => {});
+      return () => {
+        video.removeAttribute('src');
+        video.load();
+      };
+    }
+
+    // HLS mode (supports HEVC fMP4 direct-stream on capable browsers, or H.264/AAC MPEG-TS fallback)
     const sessionId = `plexsweep-${target.ratingKey}-${Date.now()}`;
     activeSessionRef.current = sessionId;
     const hlsParams = new URLSearchParams({
       ratingKey: target.ratingKey,
       session: sessionId,
+      hevc: allowHevcHls ? '1' : '0',
       _t: String(nonce),
     });
     if (target.mediaId) hlsParams.set('mediaId', target.mediaId);
     const hlsUrl = `/api/plex/hls/start.m3u8?${hlsParams.toString()}`;
+
+    // Prefer Safari's native HLS engine first (avoids ManagedMediaSource + hls.js black-screen bugs)
+    if (capabilities.supportsNativeHls) {
+      video.src = hlsUrl;
+      video.load();
+      void video.play().catch(() => {});
+      return () => {
+        if (activeSessionRef.current) {
+          stopTranscodeSession(activeSessionRef.current);
+          activeSessionRef.current = '';
+        }
+        video.removeAttribute('src');
+        video.load();
+      };
+    }
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -153,33 +236,37 @@ export function VideoPlayerModal({
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (data.fatal) {
-          if (
-            !nativeHlsFallbackRef.current &&
-            video.canPlayType('application/vnd.apple.mpegurl')
-          ) {
-            nativeHlsFallbackRef.current = true;
-            hls.destroy();
-            hlsRef.current = null;
-            video.src = hlsUrl;
-            video.load();
-            void video.play().catch(() => {});
+          hls.destroy();
+          hlsRef.current = null;
+          if (activeSessionRef.current) {
+            stopTranscodeSession(activeSessionRef.current);
+            activeSessionRef.current = '';
+          }
+          if (allowHevcHls) {
+            setHevcOverride({ key: targetKey, enabled: false });
+            setNonce((n) => n + 1);
+            return;
+          }
+          if (!triedMp4FallbackRef.current) {
+            triedMp4FallbackRef.current = true;
+            setModeOverride({ key: targetKey, mode: 'mp4-transcode' });
+            setNonce((n) => n + 1);
             return;
           }
           const httpCode = data.response?.code;
           const codeInfo = httpCode ? `HTTP ${httpCode} — ` : '';
+          setIsBuffering(false);
           setMediaError(
             `HLS transcode error (${codeInfo}${data.type}: ${data.details}). Plex may have failed to start transcoding or the file is corrupt.`
           );
-          hls.destroy();
-          hlsRef.current = null;
         }
       });
-    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-      // Native HLS (Safari / iOS)
-      video.src = hlsUrl;
-      video.load();
-      void video.play().catch(() => {});
+    } else if (!triedMp4FallbackRef.current) {
+      triedMp4FallbackRef.current = true;
+      setModeOverride({ key: targetKey, mode: 'mp4-transcode' });
+      setNonce((n) => n + 1);
     } else {
+      setIsBuffering(false);
       setMediaError('This browser does not support HLS playback.');
     }
 
@@ -195,7 +282,7 @@ export function VideoPlayerModal({
       video.removeAttribute('src');
       video.load();
     };
-  }, [target, demoMode, mode, nonce]);
+  }, [target, targetKey, demoMode, mode, allowHevcHls, capabilities.supportsNativeHls, nonce]);
 
   if (!target) return null;
 
@@ -203,9 +290,12 @@ export function VideoPlayerModal({
     ? `https://app.plex.tv/desktop/#!/server/${encodeURIComponent(machineIdentifier)}/details?key=${encodeURIComponent(`/library/metadata/${target.ratingKey}`)}`
     : null;
 
-  const switchMode = (next: 'direct' | 'transcode') => {
+  const switchMode = (next: PlaybackMode) => {
     setMediaError(null);
     setModeOverride({ key: targetKey, mode: next });
+    if (next === 'hls') {
+      triedMp4FallbackRef.current = false;
+    }
     setNonce((n) => n + 1);
   };
 
@@ -248,9 +338,43 @@ export function VideoPlayerModal({
                   {plan.containerLabel}
                 </span>
               )}
+              {(actualDurationMs || target.expectedDurationMs) && (() => {
+                const isShort = Boolean(
+                  actualDurationMs &&
+                    target.expectedDurationMs &&
+                    actualDurationMs < target.expectedDurationMs * 0.75 &&
+                    target.expectedDurationMs - actualDurationMs >= 10 * 60_000
+                );
+                return (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                      isShort
+                        ? 'border-amber-400/35 bg-amber-500/20 text-amber-200'
+                        : 'border-slate-700 bg-slate-800 text-slate-300'
+                    }`}
+                  >
+                    {actualDurationMs ? `Play ${formatRuntimeShort(actualDurationMs)}` : ''}
+                    {actualDurationMs && target.expectedDurationMs ? ' / ' : ''}
+                    {target.expectedDurationMs
+                      ? `Poster ${formatRuntimeShort(target.expectedDurationMs)}`
+                      : ''}
+                  </span>
+                );
+              })()}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
-              {plan && <span className="text-slate-300">{plan.reason}</span>}
+              {mode === 'hls' && allowHevcHls && (
+                <span className="text-emerald-300">HEVC fMP4 HLS</span>
+              )}
+              {mode === 'hls' && !allowHevcHls && plan && (
+                <span className="text-slate-300">{plan.reason}</span>
+              )}
+              {mode === 'mp4-transcode' && (
+                <span className="text-indigo-300">Progressive MP4 Transcode (H.264/AAC)</span>
+              )}
+              {mode === 'direct' && plan && (
+                <span className="text-slate-300">{plan.reason}</span>
+              )}
               {(target.filePath || target.subtitle) && (
                 <span className="truncate font-mono text-slate-500">
                   • {target.filePath || target.subtitle}
@@ -273,14 +397,24 @@ export function VideoPlayerModal({
                   Direct Play
                 </button>
                 <button
-                  onClick={() => switchMode('transcode')}
+                  onClick={() => switchMode('hls')}
                   className={`rounded-lg px-2.5 py-1 transition ${
-                    mode === 'transcode'
+                    mode === 'hls'
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  HLS Transcode
+                  HLS
+                </button>
+                <button
+                  onClick={() => switchMode('mp4-transcode')}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    mode === 'mp4-transcode'
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  MP4 Transcode
                 </button>
               </div>
             )}
@@ -308,7 +442,7 @@ export function VideoPlayerModal({
         </div>
 
         {/* Player Body */}
-        <div className="relative bg-black">
+        <div className="relative bg-black min-h-[260px]">
           {demoMode ? (
             <div className="flex flex-col items-center justify-center px-6 py-20 text-center space-y-3">
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/30 bg-amber-500/15 text-amber-300">
@@ -316,42 +450,85 @@ export function VideoPlayerModal({
               </div>
               <div className="text-lg font-bold text-white">Demo Mode Preview</div>
               <p className="max-w-md text-sm text-slate-400">
-                Connect a live Plex server to stream any Plex codec via Direct Play or Universal HLS Transcode (H.264/AAC).
+                Connect a live Plex server to stream any Plex codec via Direct Play, HLS, or MP4 Transcode (H.264/AAC).
               </p>
             </div>
           ) : (
-            <video
-              ref={videoRef}
-              controls
-              playsInline
-              className="w-full max-h-[68vh] bg-black"
-              onError={(e) => {
-                if (mode === 'transcode' && hlsRef.current) return;
-                const err = e.currentTarget.error;
-                const userForcedDirect = Boolean(
-                  modeOverride && modeOverride.key === targetKey && modeOverride.mode === 'direct'
-                );
-                if (
-                  mode === 'direct' &&
-                  !userForcedDirect &&
-                  (err?.code === 3 || err?.code === 4)
-                ) {
+            <>
+              <video
+                ref={videoRef}
+                controls
+                playsInline
+                className="w-full max-h-[68vh] bg-black"
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) setActualDurationMs(d * 1000);
+                }}
+                onDurationChange={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) setActualDurationMs(d * 1000);
+                }}
+                onCanPlay={() => setIsBuffering(false)}
+                onPlaying={() => {
+                  setIsBuffering(false);
                   setMediaError(null);
-                  setModeOverride({ key: targetKey, mode: 'transcode' });
-                  setNonce((n) => n + 1);
-                  return;
-                }
-                const reason =
-                  err?.code === 2
-                    ? 'Network error while streaming from Plex.'
-                    : err?.code === 3
-                      ? 'Video decoding failed — file may be corrupt or codec unsupported.'
-                      : err?.code === 4
-                        ? 'Format/codec not supported for Direct Play in this browser.'
-                        : 'Browser could not play this video stream.';
-                setMediaError(reason);
-              }}
-            />
+                }}
+                onWaiting={() => setIsBuffering(true)}
+                onError={(e) => {
+                  if (mode === 'hls' && hlsRef.current) return;
+                  const err = e.currentTarget.error;
+
+                  if (mode === 'direct') {
+                    const userForcedDirect = Boolean(
+                      modeOverride &&
+                        modeOverride.key === targetKey &&
+                        modeOverride.mode === 'direct'
+                    );
+                    if (!userForcedDirect && (err?.code === 3 || err?.code === 4)) {
+                      setMediaError(null);
+                      setModeOverride({ key: targetKey, mode: 'hls' });
+                      setNonce((n) => n + 1);
+                      return;
+                    }
+                  }
+
+                  if (mode === 'hls') {
+                    if (allowHevcHls) {
+                      setMediaError(null);
+                      setHevcOverride({ key: targetKey, enabled: false });
+                      setNonce((n) => n + 1);
+                      return;
+                    }
+                    if (!triedMp4FallbackRef.current) {
+                      triedMp4FallbackRef.current = true;
+                      setMediaError(null);
+                      setModeOverride({ key: targetKey, mode: 'mp4-transcode' });
+                      setNonce((n) => n + 1);
+                      return;
+                    }
+                  }
+
+                  setIsBuffering(false);
+                  const reason =
+                    err?.code === 2
+                      ? 'Network error while streaming from Plex.'
+                      : err?.code === 3
+                        ? 'Video decoding failed — file may be corrupt or codec unsupported.'
+                        : err?.code === 4
+                          ? 'Format/codec not supported in this browser.'
+                          : 'Browser could not play this video stream.';
+                  setMediaError(reason);
+                }}
+              />
+              {isBuffering && !mediaError && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45">
+                  <div className="flex items-center gap-2.5 rounded-xl border border-white/15 bg-slate-950/80 px-4 py-2.5 text-xs font-semibold text-slate-100 backdrop-blur-sm">
+                    <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                    <span>Starting Plex stream / transcode...</span>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
@@ -362,14 +539,25 @@ export function VideoPlayerModal({
               <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" />
               <span>{mediaError}</span>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => switchMode(mode === 'direct' ? 'transcode' : 'direct')}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500"
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-                {mode === 'direct' ? 'Try HLS Transcode' : 'Try Direct Play'}
-              </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {mode !== 'hls' && (
+                <button
+                  onClick={() => switchMode('hls')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 font-semibold text-white hover:bg-indigo-500"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Try HLS
+                </button>
+              )}
+              {mode !== 'mp4-transcode' && (
+                <button
+                  onClick={() => switchMode('mp4-transcode')}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-purple-600 px-3 py-1.5 font-semibold text-white hover:bg-purple-500"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Try MP4 Transcode
+                </button>
+              )}
               {plexWebUrl && (
                 <a
                   href={plexWebUrl}

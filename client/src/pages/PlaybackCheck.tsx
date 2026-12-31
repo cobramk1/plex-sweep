@@ -43,7 +43,19 @@ const CODE_LABELS: Record<PlaybackIssueCode, string> = {
   unanalyzed: 'Unanalyzed',
   unsupported_format: 'Unsupported Format',
   no_media: 'No Media Attached',
+  runtime_mismatch: 'Runtime Mismatch',
 };
+
+function formatRuntimeShort(ms: number): string {
+  const totalSec = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m`;
+  if (m >= 10) return `${m}m`;
+  if (m > 0) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s}s`;
+}
 
 function issueToTarget(issue: PlaybackIssue): DeleteTarget {
   return {
@@ -449,6 +461,13 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
                             .join(' · ')}
                         </span>
                       )}
+                      {(issue.fileDurationMs || issue.expectedDurationMs) && (
+                        <span className="rounded border border-amber-400/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                          {issue.fileDurationMs ? `Play ${formatRuntimeShort(issue.fileDurationMs)}` : ''}
+                          {issue.fileDurationMs && issue.expectedDurationMs ? ' · ' : ''}
+                          {issue.expectedDurationMs ? `Poster ${formatRuntimeShort(issue.expectedDurationMs)}` : ''}
+                        </span>
+                      )}
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-400">
                         {issue.checkedBy === 'deep-probe' ? 'Deep Probe' : 'Metadata'}
                       </span>
@@ -478,6 +497,7 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
                         videoResolution: issue.videoResolution,
                         videoCodec: issue.videoCodec,
                         container: issue.container,
+                        expectedDurationMs: issue.expectedDurationMs,
                       })
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25"

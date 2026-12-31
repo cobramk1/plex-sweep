@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { EpisodeItem, MediaItem } from '../../shared/types';
 import { getBrowserPlaybackPlan } from '../../shared/codecs';
-import { auditMetadataHealth, inspectVideoHeader } from '../playbackEngine';
+import { auditMetadataHealth, evaluateMovieRuntime, inspectVideoHeader } from '../playbackEngine';
 
 describe('playbackEngine', () => {
   it('validates recognized video container headers', () => {
@@ -63,6 +63,42 @@ describe('playbackEngine', () => {
       getBrowserPlaybackPlan({ container: 'mp4', videoCodec: 'hevc', audioCodec: 'eac3' }).recommendedMode,
       'transcode'
     );
+
+    const hevcMp4Direct = getBrowserPlaybackPlan({
+      container: 'mp4',
+      videoCodec: 'hevc',
+      audioCodec: 'aac',
+      browserSupportsHevc: true,
+    });
+    assert.equal(hevcMp4Direct.recommendedMode, 'direct');
+    assert.equal(hevcMp4Direct.preferHevcHls, false);
+
+    const hevcMkvHls = getBrowserPlaybackPlan({
+      container: 'mkv',
+      videoCodec: 'hevc',
+      audioCodec: 'truehd',
+      browserSupportsHevc: true,
+    });
+    assert.equal(hevcMkvHls.recommendedMode, 'transcode');
+    assert.equal(hevcMkvHls.preferHevcHls, true);
+
+    const av1Unsupported = getBrowserPlaybackPlan({
+      container: 'mp4',
+      videoCodec: 'av1',
+      audioCodec: 'aac',
+      browserSupportsAv1: false,
+    });
+    assert.equal(av1Unsupported.recommendedMode, 'transcode');
+    assert.match(av1Unsupported.reason, /AV1/);
+
+    const av1MkvUnsupported = getBrowserPlaybackPlan({
+      container: 'mkv',
+      videoCodec: 'av1',
+      audioCodec: 'aac',
+      browserSupportsAv1: false,
+    });
+    assert.equal(av1MkvUnsupported.recommendedMode, 'transcode');
+    assert.match(av1MkvUnsupported.reason, /AV1/);
   });
 
   it('flags corrupt, truncated, HTML, archive, and invalid container headers', () => {
@@ -268,5 +304,30 @@ describe('playbackEngine', () => {
     const epIssue = issues.find((i) => i.ratingKey === 'e-unanalyzed');
     assert.equal(epIssue?.code, 'unanalyzed');
     assert.equal(epIssue?.severity, 'warning');
+  });
+
+  it('compares movie play length against poster runtime to flag truncated/sample/wrong files', () => {
+    const MIN = 60_000;
+    const truncSevere = evaluateMovieRuntime(3 * MIN, 120 * MIN);
+    assert.ok(truncSevere);
+    assert.equal(truncSevere.severity, 'unplayable');
+    assert.match(truncSevere.reason, /much shorter/i);
+
+    const truncWarn = evaluateMovieRuntime(50 * MIN, 130 * MIN);
+    assert.ok(truncWarn);
+    assert.equal(truncWarn.severity, 'warning');
+    assert.match(truncWarn.reason, /much shorter/i);
+
+    const shortNoPoster = evaluateMovieRuntime(12 * MIN, undefined);
+    assert.ok(shortNoPoster);
+    assert.equal(shortNoPoster.severity, 'warning');
+    assert.match(shortNoPoster.reason, /Very short movie/i);
+
+    const tooLong = evaluateMovieRuntime(220 * MIN, 110 * MIN);
+    assert.ok(tooLong);
+    assert.equal(tooLong.severity, 'warning');
+    assert.match(tooLong.reason, /much longer/i);
+
+    assert.equal(evaluateMovieRuntime(124 * MIN, 126 * MIN), null);
   });
 });

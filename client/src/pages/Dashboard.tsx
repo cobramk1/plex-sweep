@@ -187,13 +187,32 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
       )}
 
       {/* Storage Breakdown by Drive */}
-      {stats.drives && stats.drives.length > 0 && (
+      {stats.drives && stats.drives.length > 0 && (() => {
+        const capacityDrives = stats.drives.filter(
+          (d) => d.diskTotalBytes && d.diskTotalBytes > 0
+        );
+        const totalCap = capacityDrives.reduce((s, d) => s + (d.diskTotalBytes ?? 0), 0);
+        const totalFree = capacityDrives.reduce((s, d) => s + (d.diskFreeBytes ?? 0), 0);
+        const totalFreePct =
+          totalCap > 0 ? Math.max(0, Math.min(100, Math.round((totalFree / totalCap) * 100))) : 0;
+        const totalFreeTone =
+          totalFreePct < 10
+            ? 'border-rose-400/35 bg-rose-500/15 text-rose-200'
+            : totalFreePct < 25
+              ? 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+              : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200';
+
+        return (
         <div className="space-y-3">
           <div className="flex flex-wrap items-end justify-between gap-2">
             <h2 className="text-sm font-bold uppercase tracking-wider text-slate-400">
               Storage Breakdown by Drive
             </h2>
-            {!stats.drives.some((d) => d.diskTotalBytes) && (
+            {totalCap > 0 ? (
+              <span className={`rounded-full border px-3 py-0.5 text-[11px] font-bold ${totalFreeTone}`}>
+                Total free: {formatBytes(totalFree)} ({totalFreePct}% left)
+              </span>
+            ) : (
               <span className="text-[11px] text-slate-400">
                 Mount drives read-only at matching paths (e.g.{' '}
                 <code className="text-slate-300">/mnt/disk1:/mnt/disk1:ro</code>) to see free/total disk capacity.
@@ -208,6 +227,15 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                 : stats.totalStorageBytes > 0
                   ? Math.round((drive.plexBytes / stats.totalStorageBytes) * 100)
                   : 0;
+              const freePct = hasCapacity
+                ? Math.max(0, Math.min(100, Math.round(((drive.diskFreeBytes ?? 0) / drive.diskTotalBytes!) * 100)))
+                : 0;
+              const freeColor =
+                freePct < 10
+                  ? 'text-rose-300'
+                  : freePct < 25
+                    ? 'text-amber-300'
+                    : 'text-emerald-300';
               const barColor = hasCapacity
                 ? usedPct >= 90
                   ? 'bg-gradient-to-r from-rose-500 to-red-400'
@@ -297,9 +325,16 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                         </div>
                       </div>
                     </div>
-                    <span className="shrink-0 text-xs font-bold text-slate-200">
-                      {usedPct}%
-                    </span>
+                    {hasCapacity ? (
+                      <div className="shrink-0 text-right leading-tight">
+                        <div className={`text-xs font-extrabold ${freeColor}`}>{freePct}% left</div>
+                        <div className="text-[10px] text-slate-400">{usedPct}% used</div>
+                      </div>
+                    ) : (
+                      <span className="shrink-0 text-xs font-bold text-slate-200">
+                        {usedPct}%
+                      </span>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">
@@ -315,8 +350,10 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
                           <strong className="text-white">{formatBytes(drive.diskUsedBytes ?? 0)}</strong> used
                         </span>
                         <span>
-                          <strong className="text-emerald-300">{formatBytes(drive.diskFreeBytes ?? 0)}</strong> free /{' '}
-                          {formatBytes(drive.diskTotalBytes!)}
+                          <strong className={freeColor}>
+                            {formatBytes(drive.diskFreeBytes ?? 0)} free ({freePct}% left)
+                          </strong>{' '}
+                          / {formatBytes(drive.diskTotalBytes!)}
                         </span>
                       </div>
                     ) : (
@@ -367,7 +404,8 @@ export function Dashboard({ stats, onNavigate, onOpenDetail, onSaveDriveLabel }:
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Libraries */}
       <div className="space-y-3">

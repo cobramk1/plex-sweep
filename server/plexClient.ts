@@ -637,6 +637,8 @@ function mapMediaVersions(raw: RawMetadata, section: { key: string; title: strin
       size,
     };
 
+    const partDurationSum = parts.reduce((sum, p) => sum + (p.duration || 0), 0);
+
     return {
       id: String(m.id ?? `${ratingKey}-${idx}`),
       ratingKey,
@@ -648,7 +650,7 @@ function mapMediaVersions(raw: RawMetadata, section: { key: string; title: strin
       audioChannels: versionBase.audioChannels,
       bitrate: versionBase.bitrate,
       container: m.container || parts[0]?.container,
-      duration: m.duration ? Number(m.duration) : raw.duration ? Number(raw.duration) : undefined,
+      duration: m.duration ? Number(m.duration) : partDurationSum > 0 ? partDurationSum : undefined,
       size,
       filePath,
       parts,
@@ -1563,6 +1565,7 @@ export class PlexClient {
     signal: AbortSignal
   ): Promise<Response> {
     const metadataPath = `/library/metadata/${encodeURIComponent(ratingKey)}`;
+    const sessionId = `plexsweep-play-${ratingKey}-${mediaIndex}-${Date.now()}`;
     const params = new URLSearchParams({
       path: metadataPath,
       mediaIndex: String(mediaIndex),
@@ -1578,17 +1581,40 @@ export class PlexClient {
       directStream: '0',
       fastSeek: '1',
       hasMDE: '1',
-      session: `plexsweep-play-${ratingKey}-${mediaIndex}-${Date.now()}`,
+      subtitles: 'none',
+      location: 'lan',
+      offset: '0',
+      session: sessionId,
+      'X-Plex-Session-Identifier': sessionId,
+      'X-Plex-Client-Profile-Name': 'Generic',
     });
-    const url = `${this.serverUrl}/video/:/transcode/universal/start?${params.toString()}`;
     const headers: Record<string, string> = {
       ...buildHeaders(this.clientId, this.token),
       Accept: '*/*',
+      'X-Plex-Session-Identifier': sessionId,
+      'X-Plex-Client-Profile-Name': 'Generic',
     };
+
+    // Initialize the transcode session cleanly on Plex 1.43+ before starting the stream
+    await fetch(`${this.serverUrl}/video/:/transcode/universal/decision?${params.toString()}`, {
+      headers,
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+    }).catch(() => {});
+
+    const url = `${this.serverUrl}/video/:/transcode/universal/start?${params.toString()}`;
     return fetch(url, { headers, signal });
   }
 
-  private buildHlsParams(ratingKey: string, mediaIndex: number, sessionId: string): URLSearchParams {
+  private buildHlsParams(
+    ratingKey: string,
+    mediaIndex: number,
+    sessionId: string,
+    allowHevc = false
+  ): URLSearchParams {
+    const profileExtra = allowHevc
+      ? 'add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=h264,hevc&audioCodec=aac&replace=true)+add-limitation(scope=videoCodec&scopeName=hevc&type=upperBound&name=video.bitDepth&value=10&replace=true)'
+      : 'add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac&replace=true)';
+
     return new URLSearchParams({
       path: `/library/metadata/${ratingKey}`,
       mediaIndex: String(mediaIndex),
@@ -1598,29 +1624,37 @@ export class PlexClient {
       directPlay: '0',
       directStream: '1',
       directStreamAudio: '0',
-      videoCodec: 'h264',
+      autoAdjustQuality: '0',
+      copyts: '1',
+      offset: '0',
+      subtitles: 'none',
+      location: 'lan',
+      videoCodec: allowHevc ? 'h264,hevc' : 'h264',
       audioCodec: 'aac',
       audioChannels: '2',
-      maxVideoBitrate: '6000',
-      videoResolution: '1280x720',
+      maxVideoBitrate: allowHevc ? '12000' : '6000',
+      videoResolution: allowHevc ? '1920x1080' : '1280x720',
       mediaBufferSize: '102400',
       hasMDE: '1',
       session: sessionId,
       'X-Plex-Session-Identifier': sessionId,
-      'X-Plex-Client-Profile-Extra':
-        'add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac&replace=true)',
+      'X-Plex-Client-Profile-Name': 'Generic',
+      'X-Plex-Client-Profile-Extra': profileExtra,
     });
   }
 
   async startHlsTranscode(
     ratingKey: string,
     mediaIndex: number,
-    sessionId: string
+    sessionId: string,
+    allowHevc = false
   ): Promise<{ ok: boolean; status: number; contentType: string; text: string }> {
-    const params = this.buildHlsParams(ratingKey, mediaIndex, sessionId);
+    const params = this.buildHlsParams(ratingKey, mediaIndex, sessionId, allowHevc);
     const headers: Record<string, string> = {
       ...buildHeaders(this.clientId, this.token),
       Accept: '*/*',
+      'X-Plex-Session-Identifier': sessionId,
+      'X-Plex-Client-Profile-Name': 'Generic',
     };
 
     // Call decision endpoint first so Plex initializes the transcode session cleanly
@@ -1632,7 +1666,7 @@ export class PlexClient {
     const startUrl = `${this.serverUrl}/video/:/transcode/universal/start.m3u8?${params.toString()}`;
     const res = await fetch(startUrl, {
       headers,
-      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(Math.max(DEFAULT_TIMEOUT_MS, 60_000)),
     });
     const text = await res.text();
     return {
@@ -1651,6 +1685,10 @@ export class PlexClient {
       ...buildHeaders(this.clientId, this.token),
       Accept: '*/*',
     };
+    const sessionMatch = plexPath.match(/\/session\/([^/?#]+)\//);
+    if (sessionMatch?.[1]) {
+      headers['X-Plex-Session-Identifier'] = decodeURIComponent(sessionMatch[1]);
+    }
     return fetch(`${this.serverUrl}${plexPath}`, { headers, signal });
   }
 

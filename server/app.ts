@@ -668,6 +668,7 @@ export function createApp(): express.Express {
       const fallbackType = mode === 'transcode' ? 'video/mp4' : 'application/octet-stream';
       res.setHeader('Content-Type', upstream.headers.get('content-type') || fallbackType);
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
       for (const h of ['content-length', 'content-range', 'accept-ranges']) {
         const val = upstream.headers.get(h);
         if (val) res.setHeader(h, val);
@@ -736,8 +737,9 @@ export function createApp(): express.Express {
         ? Math.max(0, mediaList.findIndex((m) => m.id === mediaId))
         : 0;
 
+      const allowHevc = req.query.hevc === '1' || req.query.hevc === 'true';
       const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
-      const started = await client.startHlsTranscode(ratingKey, mediaIndex, sessionId);
+      const started = await client.startHlsTranscode(ratingKey, mediaIndex, sessionId, allowHevc);
       if (!started.ok) {
         const cleanMsg = started.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
         const msg = `Plex HLS transcode failed (HTTP ${started.status})${cleanMsg ? `: ${cleanMsg}` : ''}`;
@@ -756,6 +758,7 @@ export function createApp(): express.Express {
       const rewritten = rewriteM3u8Manifest(started.text, '/video/:/transcode/universal/');
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
       res.send(rewritten);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to start Plex HLS transcode.';
@@ -815,13 +818,18 @@ export function createApp(): express.Express {
         const rewritten = rewriteM3u8Manifest(text, baseDir);
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Accel-Buffering', 'no');
         res.send(rewritten);
         return;
       }
 
+      const lowerPath = pathWithoutQuery.toLowerCase();
+      const defaultMime =
+        lowerPath.endsWith('.m4s') || lowerPath.endsWith('.mp4') ? 'video/mp4' : 'video/mp2t';
       res.status(upstream.status);
-      res.setHeader('Content-Type', contentType || 'video/mp2t');
+      res.setHeader('Content-Type', contentType || defaultMime);
       res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('X-Accel-Buffering', 'no');
       const len = upstream.headers.get('content-length');
       if (len) res.setHeader('Content-Length', len);
 
