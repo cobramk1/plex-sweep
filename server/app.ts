@@ -22,6 +22,7 @@ import {
   checkOAuthPin,
   createOAuthPin,
   isValidPlexImagePath,
+  isValidPlexTranscodePath,
   PlexClient,
 } from './plexClient';
 import {
@@ -51,6 +52,51 @@ function isValidDeleteTarget(value: unknown): value is DeleteTarget {
   }
   if (typeof obj.title !== 'string') return false;
   return true;
+}
+
+function resolveHlsUri(uri: string, baseDir: string): string {
+  const trimmed = uri.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.startsWith('/video/:/transcode/universal/')) {
+    return trimmed;
+  }
+  if (trimmed.startsWith('/')) {
+    return trimmed;
+  }
+  return `${baseDir}${trimmed}`;
+}
+
+function rewriteM3u8Manifest(manifestText: string, basePlexDir: string): string {
+  const normalizedBase = basePlexDir.endsWith('/') ? basePlexDir : `${basePlexDir}/`;
+  return manifestText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        // Rewrite URI="..." attributes inside tags like #EXT-X-MAP or #EXT-X-KEY
+        return line.replace(/URI="([^"]+)"/g, (_match, rawUri: string) => {
+          const resolved = resolveHlsUri(rawUri, normalizedBase);
+          return `URI="/api/plex/hls/proxy?path=${encodeURIComponent(resolved)}"`;
+        });
+      }
+      const resolved = resolveHlsUri(trimmed, normalizedBase);
+      return `/api/plex/hls/proxy?path=${encodeURIComponent(resolved)}`;
+    })
+    .join('\n');
+}
+
+function findMediaListForKey(
+  snap: Awaited<ReturnType<typeof getSnapshot>>,
+  ratingKey: string
+) {
+  const movie = snap.movies.find((m) => m.ratingKey === ratingKey);
+  if (movie) return movie.media;
+  for (const eps of snap.episodesByShowKey.values()) {
+    const ep = eps.find((e) => e.ratingKey === ratingKey);
+    if (ep) return ep.media;
+  }
+  return undefined;
 }
 
 export function createApp(): express.Express {
@@ -644,6 +690,154 @@ export function createApp(): express.Express {
         res.status(502).json({ error: msg });
       }
     }
+  });
+
+  app.get('/api/plex/hls/start.m3u8', async (req, res) => {
+    const ratingKey = typeof req.query.ratingKey === 'string' ? req.query.ratingKey.trim() : '';
+    const mediaId =
+      typeof req.query.mediaId === 'string' && req.query.mediaId.trim()
+        ? req.query.mediaId.trim()
+        : undefined;
+    const rawSession = typeof req.query.session === 'string' ? req.query.session.trim() : '';
+    const sessionId = /^[A-Za-z0-9_-]{4,80}$/.test(rawSession)
+      ? rawSession
+      : `plexsweep-${ratingKey}-${Date.now()}`;
+
+    if (!ratingKey || !/^[A-Za-z0-9_-]+$/.test(ratingKey)) {
+      res.status(400).json({ error: 'Invalid or missing ratingKey.' });
+      return;
+    }
+
+    const settings = loadSettings();
+    if (settings.demoMode) {
+      res.status(400).json({ error: 'HLS streaming is unavailable in Demo Mode.' });
+      return;
+    }
+    if (!settings.plexUrl || !settings.plexToken) {
+      res.status(404).json({ error: 'Plex server not configured.' });
+      return;
+    }
+
+    try {
+      const snap = await getSnapshot();
+      const mediaList = findMediaListForKey(snap, ratingKey);
+      if (!mediaList || mediaList.length === 0) {
+        res.status(404).json({ error: 'Video not found in library snapshot.' });
+        return;
+      }
+      const mediaIndex = mediaId
+        ? Math.max(0, mediaList.findIndex((m) => m.id === mediaId))
+        : 0;
+
+      const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
+      const started = await client.startHlsTranscode(ratingKey, mediaIndex, sessionId);
+      if (!started.ok) {
+        const cleanMsg = started.text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140);
+        const msg = `Plex HLS transcode failed (HTTP ${started.status})${cleanMsg ? `: ${cleanMsg}` : ''}`;
+        recordErrorLog({
+          level: 'error',
+          source: 'plex',
+          message: msg,
+          statusCode: started.status,
+          endpoint: 'GET /api/plex/hls/start.m3u8',
+          details: `ratingKey=${ratingKey}${mediaId ? `, mediaId=${mediaId}` : ''}`,
+        });
+        res.status(started.status >= 400 ? started.status : 502).json({ error: msg });
+        return;
+      }
+
+      const rewritten = rewriteM3u8Manifest(started.text, '/video/:/transcode/universal/');
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.send(rewritten);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to start Plex HLS transcode.';
+      recordErrorLog({
+        level: 'error',
+        source: 'plex',
+        message: msg,
+        statusCode: 502,
+        endpoint: 'GET /api/plex/hls/start.m3u8',
+        details: `ratingKey=${ratingKey}`,
+      });
+      res.status(502).json({ error: msg });
+    }
+  });
+
+  app.get('/api/plex/hls/proxy', async (req, res) => {
+    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    if (!isValidPlexTranscodePath(rawPath)) {
+      res.status(400).json({ error: 'Invalid transcode resource path.' });
+      return;
+    }
+
+    const settings = loadSettings();
+    if (!settings.plexUrl || !settings.plexToken) {
+      res.status(404).json({ error: 'Plex server not configured.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
+      const upstream = await client.proxyTranscodeResource(rawPath, controller.signal);
+      if (!upstream.ok || !upstream.body) {
+        res.status(upstream.status >= 400 ? upstream.status : 502).end();
+        return;
+      }
+
+      const contentType = upstream.headers.get('content-type') || '';
+      const pathWithoutQuery = rawPath.split('?')[0];
+      if (contentType.toLowerCase().includes('mpegurl') || pathWithoutQuery.endsWith('.m3u8')) {
+        const text = await upstream.text();
+        const baseDir = pathWithoutQuery.slice(0, pathWithoutQuery.lastIndexOf('/') + 1);
+        const rewritten = rewriteM3u8Manifest(text, baseDir);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(rewritten);
+        return;
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Content-Type', contentType || 'video/mp2t');
+      res.setHeader('Cache-Control', 'no-store');
+      const len = upstream.headers.get('content-length');
+      if (len) res.setHeader('Content-Length', len);
+
+      const nodeStream = Readable.fromWeb(upstream.body as unknown as NodeWebReadableStream);
+      nodeStream.on('error', (err) => {
+        if ((err as { name?: string }).name !== 'AbortError') {
+          res.destroy(err);
+        }
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      if ((err as { name?: string }).name === 'AbortError') return;
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: err instanceof Error ? err.message : 'Failed to proxy HLS segment.',
+        });
+      }
+    }
+  });
+
+  app.post('/api/plex/hls/stop', async (req, res) => {
+    const rawSession =
+      typeof req.body?.session === 'string'
+        ? req.body.session.trim()
+        : typeof req.query.session === 'string'
+          ? req.query.session.trim()
+          : '';
+    const settings = loadSettings();
+    if (!settings.demoMode && settings.plexUrl && settings.plexToken && rawSession) {
+      const client = new PlexClient(settings.plexUrl, settings.plexToken, settings.clientId);
+      await client.stopHlsTranscode(rawSession);
+    }
+    res.json({ ok: true });
   });
 
   app.get('/api/plex/image', async (req, res) => {

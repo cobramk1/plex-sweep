@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { EpisodeItem, MediaItem } from '../../shared/types';
+import { getBrowserPlaybackPlan } from '../../shared/codecs';
 import { auditMetadataHealth, inspectVideoHeader } from '../playbackEngine';
 
 describe('playbackEngine', () => {
@@ -20,6 +21,48 @@ describe('playbackEngine', () => {
 
     const ts = Buffer.concat([Buffer.from([0x47]), Buffer.alloc(32, 1)]);
     assert.equal(inspectVideoHeader(ts, '/m/test.ts', 'mpegts').ok, true);
+
+    const mpg = Buffer.concat([Buffer.from([0x00, 0x00, 0x01, 0xba]), Buffer.alloc(24, 1)]);
+    assert.equal(inspectVideoHeader(mpg, '/m/test.vob', 'mpeg').ok, true);
+
+    const ogg = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(24, 1)]);
+    assert.equal(inspectVideoHeader(ogg, '/m/test.ogv', 'ogg').ok, true);
+
+    const wtv = Buffer.concat([
+      Buffer.from([0xb7, 0xd8, 0x00, 0x20, 0x37, 0x49, 0xda, 0x11]),
+      Buffer.alloc(24, 1),
+    ]);
+    assert.equal(inspectVideoHeader(wtv, '/m/test.wtv', 'wtv').ok, true);
+
+    const rm = Buffer.concat([Buffer.from('.RMF'), Buffer.alloc(24, 1)]);
+    assert.equal(inspectVideoHeader(rm, '/m/test.rmvb', 'rmvb').ok, true);
+  });
+
+  it('picks Direct Play vs HLS Transcode accurately across Plex codecs', () => {
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'mp4', videoCodec: 'h264', audioCodec: 'aac' }).recommendedMode,
+      'direct'
+    );
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'webm', videoCodec: 'av1', audioCodec: 'opus' }).recommendedMode,
+      'direct'
+    );
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'mkv', videoCodec: 'hevc', audioCodec: 'truehd' }).recommendedMode,
+      'transcode'
+    );
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'mkv', videoCodec: 'vc1', audioCodec: 'dca' }).recommendedMode,
+      'transcode'
+    );
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'mpegts', videoCodec: 'mpeg2video', audioCodec: 'ac3' }).recommendedMode,
+      'transcode'
+    );
+    assert.equal(
+      getBrowserPlaybackPlan({ container: 'mp4', videoCodec: 'hevc', audioCodec: 'eac3' }).recommendedMode,
+      'transcode'
+    );
   });
 
   it('flags corrupt, truncated, HTML, archive, and invalid container headers', () => {

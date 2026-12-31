@@ -109,13 +109,15 @@ export function inspectVideoHeader(
     return { ok: true };
   }
 
-  // MP4 / M4V / MOV (ISO BMFF atom at bytes 4..7)
+  // MP4 / M4V / MOV / 3GP (ISO BMFF atom at bytes 4..7)
   if (
     ext === '.mp4' ||
     ext === '.m4v' ||
     ext === '.mov' ||
+    ext === '.3gp' ||
     fmt === 'mp4' ||
-    fmt === 'mov'
+    fmt === 'mov' ||
+    fmt === '3gp'
   ) {
     const atom = buf.subarray(4, 8).toString('ascii');
     if (!MP4_ATOMS.has(atom)) {
@@ -167,13 +169,84 @@ export function inspectVideoHeader(
     return { ok: true };
   }
 
-  // MPEG-TS / M2TS (sync byte 0x47 at offset 0 or 4)
-  if (ext === '.ts' || ext === '.m2ts' || fmt === 'mpegts') {
-    if (buf[0] !== 0x47 && buf[4] !== 0x47) {
+  // MPEG-TS / M2TS (sync byte 0x47 at offset 0 or 4, or recurring in first 192 bytes)
+  if (ext === '.ts' || ext === '.m2ts' || ext === '.mts' || fmt === 'mpegts') {
+    const validOffset = buf[0] === 0x47 || buf[4] === 0x47;
+    if (!validOffset) {
+      let foundStride = false;
+      for (let i = 0; i < Math.min(buf.length, 192); i++) {
+        if (buf[i] === 0x47 && i + 188 < buf.length && buf[i + 188] === 0x47) {
+          foundStride = true;
+          break;
+        }
+      }
+      if (!foundStride) {
+        return {
+          ok: false,
+          code: 'corrupt_header',
+          reason: 'Invalid MPEG-TS stream header (missing 0x47 sync byte).',
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  // MPEG PS / VOB / MPG (start codes 00 00 01 BA/B3/E0/BB)
+  if (
+    ext === '.mpg' ||
+    ext === '.mpeg' ||
+    ext === '.vob' ||
+    ext === '.m2v' ||
+    fmt === 'mpeg'
+  ) {
+    const validStart =
+      buf[0] === 0x00 &&
+      buf[1] === 0x00 &&
+      buf[2] === 0x01 &&
+      (buf[3] === 0xba || buf[3] === 0xb3 || buf[3] === 0xe0 || buf[3] === 0xbb);
+    if (!validStart) {
       return {
         ok: false,
         code: 'corrupt_header',
-        reason: 'Invalid MPEG-TS stream header (missing 0x47 sync byte).',
+        reason: 'Invalid MPEG/VOB container header (missing pack/sequence start code).',
+      };
+    }
+    return { ok: true };
+  }
+
+  // OGG / OGV / OGM (OggS)
+  if (ext === '.ogg' || ext === '.ogv' || ext === '.ogm' || fmt === 'ogg' || fmt === 'ogm') {
+    if (buf.subarray(0, 4).toString('ascii') !== 'OggS') {
+      return {
+        ok: false,
+        code: 'corrupt_header',
+        reason: 'Invalid OGG/OGM container header (missing OggS signature).',
+      };
+    }
+    return { ok: true };
+  }
+
+  // Windows Recorded TV Show (.wtv)
+  if (ext === '.wtv' || fmt === 'wtv') {
+    const wtvMagic = [0xb7, 0xd8, 0x00, 0x20, 0x37, 0x49, 0xda, 0x11];
+    const valid = wtvMagic.every((b, i) => buf[i] === b);
+    if (!valid) {
+      return {
+        ok: false,
+        code: 'corrupt_header',
+        reason: 'Invalid WTV container header.',
+      };
+    }
+    return { ok: true };
+  }
+
+  // RealMedia (.rm / .rmvb)
+  if (ext === '.rm' || ext === '.rmvb' || fmt === 'rm' || fmt === 'rmvb') {
+    if (buf.subarray(0, 4).toString('ascii') !== '.RMF') {
+      return {
+        ok: false,
+        code: 'corrupt_header',
+        reason: 'Invalid RealMedia (.RMF) container header.',
       };
     }
     return { ok: true };

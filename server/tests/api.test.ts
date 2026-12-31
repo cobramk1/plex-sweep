@@ -354,5 +354,16 @@ describe('PlexSweep API', () => {
     assert.equal(demoRes.status, 400);
     const demoBody = (await demoRes.json()) as { error: string };
     assert.match(demoBody.error, /Demo Mode/i);
+
+    // SSRF guard on HLS transcode proxy
+    const badHlsPaths = [
+      'http://evil.example/seg.ts',
+      '/library/metadata/1',
+      '/video/:/transcode/universal/../../etc/passwd',
+    ];
+    for (const p of badHlsPaths) {
+      const r = await fetch(`${baseUrl}/api/plex/hls/proxy?path=${encodeURIComponent(p)}`);
+      assert.equal(r.status, 400, `Expected 400 for unsafe HLS proxy path: ${p}`);
+    }
   });
 });

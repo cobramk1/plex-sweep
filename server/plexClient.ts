@@ -350,6 +350,17 @@ export function isValidPlexPartKey(partKey: string): boolean {
   return true;
 }
 
+export function isValidPlexTranscodePath(rawPath: string): boolean {
+  if (!rawPath || typeof rawPath !== 'string') return false;
+  const trimmed = rawPath.trim();
+  if (!trimmed.startsWith('/video/:/transcode/universal/')) return false;
+  if (trimmed.includes('..') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return false;
+  }
+  if (/^\/?(https?:|file:|data:)/i.test(trimmed)) return false;
+  return true;
+}
+
 export async function createOAuthPin(clientId: string): Promise<{
   id: number;
   code: string;
@@ -904,6 +915,83 @@ export class PlexClient {
       Accept: '*/*',
     };
     return fetch(url, { headers, signal });
+  }
+
+  private buildHlsParams(ratingKey: string, mediaIndex: number, sessionId: string): URLSearchParams {
+    return new URLSearchParams({
+      path: `/library/metadata/${ratingKey}`,
+      mediaIndex: String(mediaIndex),
+      partIndex: '0',
+      protocol: 'hls',
+      fastSeek: '1',
+      directPlay: '0',
+      directStream: '1',
+      directStreamAudio: '0',
+      videoCodec: 'h264',
+      audioCodec: 'aac',
+      audioChannels: '2',
+      maxVideoBitrate: '6000',
+      videoResolution: '1280x720',
+      mediaBufferSize: '102400',
+      hasMDE: '1',
+      session: sessionId,
+      'X-Plex-Session-Identifier': sessionId,
+      'X-Plex-Client-Profile-Extra':
+        'add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mpegts&videoCodec=h264&audioCodec=aac&replace=true)',
+    });
+  }
+
+  async startHlsTranscode(
+    ratingKey: string,
+    mediaIndex: number,
+    sessionId: string
+  ): Promise<{ ok: boolean; status: number; contentType: string; text: string }> {
+    const params = this.buildHlsParams(ratingKey, mediaIndex, sessionId);
+    const headers: Record<string, string> = {
+      ...buildHeaders(this.clientId, this.token),
+      Accept: '*/*',
+    };
+
+    // Call decision endpoint first so Plex initializes the transcode session cleanly
+    await fetch(`${this.serverUrl}/video/:/transcode/universal/decision?${params.toString()}`, {
+      headers,
+      signal: AbortSignal.timeout(TEST_TIMEOUT_MS),
+    }).catch(() => {});
+
+    const startUrl = `${this.serverUrl}/video/:/transcode/universal/start.m3u8?${params.toString()}`;
+    const res = await fetch(startUrl, {
+      headers,
+      signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+    });
+    const text = await res.text();
+    return {
+      ok: res.ok,
+      status: res.status,
+      contentType: res.headers.get('content-type') || 'application/vnd.apple.mpegurl',
+      text,
+    };
+  }
+
+  async proxyTranscodeResource(plexPath: string, signal: AbortSignal): Promise<Response> {
+    if (!isValidPlexTranscodePath(plexPath)) {
+      throw new Error('Invalid Plex transcode path.');
+    }
+    const headers: Record<string, string> = {
+      ...buildHeaders(this.clientId, this.token),
+      Accept: '*/*',
+    };
+    return fetch(`${this.serverUrl}${plexPath}`, { headers, signal });
+  }
+
+  async stopHlsTranscode(sessionId: string): Promise<void> {
+    if (!sessionId || !/^[A-Za-z0-9_-]+$/.test(sessionId)) return;
+    await fetch(
+      `${this.serverUrl}/video/:/transcode/universal/stop?session=${encodeURIComponent(sessionId)}`,
+      {
+        headers: buildHeaders(this.clientId, this.token),
+        signal: AbortSignal.timeout(5_000),
+      }
+    ).catch(() => {});
   }
 
   async fetchImage(plexPath: string, width = 400, height = 600): Promise<{

@@ -19,6 +19,7 @@ import type {
   PlaybackIssue,
   PlaybackIssueCode,
 } from '@shared/types';
+import { formatContainer, formatVideoCodec } from '@shared/codecs';
 import type { PlayTarget } from '../components/VideoPlayerModal';
 import { targetKey, useSelection } from '../context/SelectionContext';
 import { api } from '../lib/api';
@@ -438,6 +439,16 @@ export function PlaybackCheck({ libraries, refreshNonce, onUpdated, onPlay }: Pl
                       >
                         {issue.videoResolution}
                       </span>
+                      {(issue.videoCodec || issue.container) && (
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
+                          {[
+                            issue.videoCodec ? formatVideoCodec(issue.videoCodec) : '',
+                            issue.container ? formatContainer(issue.container, issue.filePath) : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </span>
+                      )}
                       <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-400">
                         {issue.checkedBy === 'deep-probe' ? 'Deep Probe' : 'Metadata'}
                       </span>
