@@ -1157,6 +1157,28 @@ async function probeSingleTarget(
 
   const probe = await client.probePartStream(partKey);
   if (!probe.ok) {
+    // Cross-check Plex's playback decision endpoint before flagging server 5xx / transient probe errors
+    if (probe.status >= 500 || probe.status === 0) {
+      const decision = await client.checkPlaybackDecision(target.ratingKey, target.mediaIndex);
+      if (decision.playable) {
+        return null;
+      }
+      if (decision.code !== undefined && (decision.code === 2000 || decision.code >= 3000)) {
+        return buildProbeIssue(
+          target,
+          'unplayable',
+          'transcode_rejected',
+          decision.reason || 'Plex transcoder rejected playback for this item.'
+        );
+      }
+      return buildProbeIssue(
+        target,
+        'warning',
+        'stream_error',
+        `${probe.error || `Plex returned HTTP ${probe.status}`} — server error during probe; click Play to verify.`
+      );
+    }
+
     return buildProbeIssue(
       target,
       'unplayable',

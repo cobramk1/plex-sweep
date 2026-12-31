@@ -81,6 +81,43 @@ before(async () => {
       return;
     }
 
+    if (url.pathname === '/library/parts/range500/file.mkv') {
+      if (req.headers.accept !== '*/*') {
+        res.writeHead(400, { 'Content-Type': 'text/plain' });
+        res.end('Expected Accept: */*');
+        return;
+      }
+      if (req.headers.range) {
+        res.writeHead(500, { 'Content-Type': 'text/html' });
+        res.end('<html><body>500 Internal Server Error</body></html>');
+        return;
+      }
+      const header = Buffer.alloc(65536);
+      header[0] = 0x1a;
+      header[1] = 0x45;
+      header[2] = 0xdf;
+      header[3] = 0xa3;
+      res.writeHead(200, {
+        'Content-Type': 'video/x-matroska',
+        'Content-Length': '500000000',
+      });
+      res.end(header);
+      return;
+    }
+
+    if (url.pathname === '/video/:/transcode/universal/decision') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          MediaContainer: {
+            generalDecisionCode: 1000,
+            generalDecisionText: 'Direct play OK',
+          },
+        })
+      );
+      return;
+    }
+
     if (url.pathname.startsWith('/flaky')) {
       flakyAttempts += 1;
       if (flakyAttempts === 1) {
@@ -462,5 +499,25 @@ describe('PlexClient pagination and timeouts', () => {
         return true;
       }
     );
+  });
+
+  it('sends Accept: */* and retries without Range when Plex returns HTTP 500 on a Range probe', async () => {
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    const result = await client.probePartStream('/library/parts/range500/file.mkv', 65536);
+    assert.equal(result.ok, true);
+    assert.equal(result.status, 200);
+    assert.ok(result.buffer);
+    assert.equal(result.buffer!.length, 65536);
+    assert.equal(result.buffer![0], 0x1a);
+    assert.equal(result.buffer![1], 0x45);
+    assert.equal(result.buffer![2], 0xdf);
+    assert.equal(result.buffer![3], 0xa3);
+  });
+
+  it('parses playable decision code from Plex universal decision endpoint', async () => {
+    const client = new PlexClient(baseUrl, 'token', 'client-id');
+    const decision = await client.checkPlaybackDecision('42', 0);
+    assert.equal(decision.playable, true);
+    assert.equal(decision.code, 1000);
   });
 });

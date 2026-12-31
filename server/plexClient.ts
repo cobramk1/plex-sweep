@@ -1262,7 +1262,8 @@ export class PlexClient {
   private probePartStreamOnce(
     url: string,
     maxBytes: number,
-    timeoutMs: number
+    timeoutMs: number,
+    useRange = true
   ): Promise<{ ok: boolean; status: number; buffer?: Buffer; error?: string; retryable?: boolean }> {
     return new Promise((resolve) => {
       let parsed: URL;
@@ -1291,20 +1292,28 @@ export class PlexClient {
         resolve(result);
       };
 
+      const headers: Record<string, string> = {
+        ...buildHeaders(this.clientId, this.token),
+        Accept: '*/*',
+        Connection: 'close',
+      };
+      if (useRange) {
+        headers.Range = `bytes=0-${maxBytes - 1}`;
+      }
+
       const req = transport.request(
         parsed,
         {
           method: 'GET',
-          headers: {
-            ...buildHeaders(this.clientId, this.token),
-            Connection: 'close',
-            Range: `bytes=0-${maxBytes - 1}`,
-          },
+          agent: false,
+          headers,
         },
         (res) => {
           const status = res.statusCode ?? 0;
 
           if (status < 200 || status >= 300) {
+            const retryable =
+              status === 500 || status === 502 || status === 503 || status === 416;
             const errChunks: Buffer[] = [];
             let errLen = 0;
             res.on('data', (chunk: Buffer) => {
@@ -1323,7 +1332,7 @@ export class PlexClient {
                 ok: false,
                 status,
                 error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
-                retryable: status === 503,
+                retryable,
               });
             });
             res.on('close', () => {
@@ -1332,7 +1341,7 @@ export class PlexClient {
                 ok: false,
                 status,
                 error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
-                retryable: status === 503,
+                retryable,
               });
             });
             res.on('error', () => {
@@ -1341,7 +1350,7 @@ export class PlexClient {
                 ok: false,
                 status,
                 error: `Plex stream returned HTTP ${status}${bodyText ? `: ${bodyText.slice(0, 120)}` : ''}`,
-                retryable: status === 503,
+                retryable,
               });
             });
             return;
@@ -1434,19 +1443,26 @@ export class PlexClient {
     if (!partKey || !partKey.startsWith('/library/parts/')) {
       return { ok: false, status: 400, error: 'Invalid Plex part key.' };
     }
-    const url = `${this.serverUrl}${partKey}`;
+    const baseUrl = `${this.serverUrl}${partKey}`;
+    const downloadUrl = `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}download=1`;
     const timeoutMs = this.timeoutMs ?? 30_000;
-    const backoffMs = [1000, 2500];
+    const maxAttempts = 3;
+    const rangeBackoffMs = [500, 1500];
+    const busyBackoffMs = [1000, 2500];
+
+    let attemptUrl = baseUrl;
+    let useRange = true;
+    let rangeFallbacks = 0;
 
     let lastResult: { ok: boolean; status: number; buffer?: Buffer; error?: string; retryable?: boolean } = {
       ok: false,
       status: 0,
-      error: `Could not reach Plex (${url}).`,
+      error: `Could not reach Plex (${baseUrl}).`,
     };
 
-    for (let attempt = 0; attempt <= backoffMs.length; attempt++) {
-      lastResult = await this.probePartStreamOnce(url, maxBytes, timeoutMs);
-      if (lastResult.ok || !lastResult.retryable || attempt >= backoffMs.length) {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      lastResult = await this.probePartStreamOnce(attemptUrl, maxBytes, timeoutMs, useRange);
+      if (lastResult.ok || !lastResult.retryable || attempt >= maxAttempts - 1) {
         return {
           ok: lastResult.ok,
           status: lastResult.status,
@@ -1454,7 +1470,22 @@ export class PlexClient {
           error: lastResult.error,
         };
       }
-      await new Promise((r) => setTimeout(r, backoffMs[attempt]));
+
+      if (lastResult.status === 500 || lastResult.status === 416) {
+        const wait = rangeBackoffMs[attempt] ?? 1500;
+        if (rangeFallbacks === 0) {
+          useRange = false;
+          attemptUrl = baseUrl;
+        } else {
+          useRange = false;
+          attemptUrl = downloadUrl;
+        }
+        rangeFallbacks += 1;
+        await new Promise((r) => setTimeout(r, wait));
+      } else {
+        const wait = busyBackoffMs[attempt] ?? 2500;
+        await new Promise((r) => setTimeout(r, wait));
+      }
     }
 
     return {
